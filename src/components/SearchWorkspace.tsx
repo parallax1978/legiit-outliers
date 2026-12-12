@@ -340,11 +340,10 @@ export function SearchWorkspace() {
         setActiveMode(data.mode === "creator" ? "creator" : "topic");
         setActiveHandle(data.creatorHandle ?? null);
 
-        // First-time search: nobody has ever searched this term/creator before and the library has
-        // fewer than 3 qualifying results -> automatically fetch live from Grok once (guarded
-        // atomically server-side by outliers_search_history so repeat searches always stay DB-only).
-        const shouldAutoDiscover =
-          allowAutoDiscover && !alreadyDiscovered && matchedPosts.length < 3;
+        // First-time search: the first time ANY user searches a term, niche, or creator not yet
+        // in outliers_search_history, automatically fetch live from Grok once (guarded atomically
+        // server-side so repeat searches always pull from the shared database at $0).
+        const shouldAutoDiscover = allowAutoDiscover && !alreadyDiscovered;
 
         setSearchingDb(false);
 

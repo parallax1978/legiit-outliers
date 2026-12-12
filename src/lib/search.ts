@@ -9,9 +9,9 @@ import {
 } from "./types";
 
 // Empirically calibrated gte-small cosine similarity cutoff:
-// True semantic matches (e.g. SEO -> backlinks/Google rankings/crawl budget) score >= 0.80,
-// while unrelated topics & homonyms (e.g. SEO -> singer Seo Yoon, fitness, paid ads) score <= 0.788.
-export const SEMANTIC_SIMILARITY_THRESHOLD = 0.793;
+// True semantic matches (e.g. SEO -> backlinks/Google rankings at 0.845, SEO/GEO at 0.823) score >= 0.81,
+// while unrelated topics & foreign-language posts score <= 0.808.
+export const SEMANTIC_SIMILARITY_THRESHOLD = 0.81;
 
 export interface CreatorProfileSummary {
   handle: string;
