@@ -126,6 +126,8 @@ export async function POST(request: Request) {
       posts: mergedPosts,
       mode: updatedSearch.mode,
       creatorHandle: updatedSearch.creatorHandle,
+      creatorProfile: updatedSearch.creatorProfile,
+      unfilteredMatchCount: updatedSearch.unfilteredMatchCount,
       totalLibraryPosts: updatedSearch.totalLibraryPosts,
       existingTopicPostIds: Array.from(
         new Set([

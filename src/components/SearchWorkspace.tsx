@@ -97,6 +97,12 @@ export function SearchWorkspace() {
   const [posts, setPosts] = useState<OutlierPost[]>([]);
   const [existingIds, setExistingIds] = useState<string[]>([]);
   const [totalLibraryPosts, setTotalLibraryPosts] = useState<number | null>(null);
+  const [unfilteredMatchCount, setUnfilteredMatchCount] = useState<number>(0);
+  const [creatorProfile, setCreatorProfile] = useState<{
+    handle: string;
+    name: string | null;
+    followers: number;
+  } | null>(null);
   const [activeMode, setActiveMode] = useState<"creator" | "topic">("topic");
   const [activeHandle, setActiveHandle] = useState<string | null>(null);
 
@@ -193,6 +199,8 @@ export function SearchWorkspace() {
         setPosts(data.posts ?? []);
         setExistingIds(data.existingTopicPostIds ?? []);
         setTotalLibraryPosts(typeof data.totalLibraryPosts === "number" ? data.totalLibraryPosts : null);
+        setUnfilteredMatchCount(typeof data.unfilteredMatchCount === "number" ? data.unfilteredMatchCount : 0);
+        setCreatorProfile(data.creatorProfile ?? null);
         setActiveMode(data.mode === "creator" ? "creator" : "topic");
         setActiveHandle(data.creatorHandle ?? null);
       } catch (err) {
@@ -298,6 +306,12 @@ export function SearchWorkspace() {
       setExistingIds(data.existingTopicPostIds ?? existingIds);
       if (typeof data.totalLibraryPosts === "number") {
         setTotalLibraryPosts(data.totalLibraryPosts);
+      }
+      if (typeof data.unfilteredMatchCount === "number") {
+        setUnfilteredMatchCount(data.unfilteredMatchCount);
+      }
+      if (data.creatorProfile !== undefined) {
+        setCreatorProfile(data.creatorProfile ?? null);
       }
       setRoundByQuery((prev) => ({ ...prev, [queryKey]: currentRound + 1 }));
       if (data.discovery) {
@@ -443,13 +457,13 @@ export function SearchWorkspace() {
             }
             className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
           >
+            <option value="any">Any follower count</option>
             <option value="2500">Under 2,500</option>
             <option value="5000">Under 5,000</option>
             <option value="10000">Under 10,000 (default)</option>
             <option value="25000">Under 25,000</option>
             <option value="50000">Under 50,000</option>
             <option value="100000">Under 100,000</option>
-            <option value="any">Any follower count</option>
           </select>
         </div>
 
@@ -746,6 +760,11 @@ export function SearchWorkspace() {
             <span className="rounded-full bg-white border border-[#E5E7EB] px-2.5 py-0.5 text-xs font-semibold text-[#475569]">
               {posts.length} {posts.length === 1 ? "post" : "posts"}
             </span>
+            {activeMode === "creator" && creatorProfile && (
+              <span className="rounded-full bg-[#F3E8FF] px-2.5 py-0.5 text-xs font-semibold text-[#8A12DC]">
+                {creatorProfile.followers.toLocaleString()} followers
+              </span>
+            )}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {filterChips.map((chip) => (
@@ -836,8 +855,8 @@ export function SearchWorkspace() {
                 Checked {discoveryBanner.discoveredCount} live X posts and saved{" "}
                 <strong>{discoveryBanner.newlyStoredCount}</strong> new genuine{" "}
                 {discoveryBanner.newlyStoredCount === 1 ? "post" : "posts"} to the library, but none
-                cleared all of your current strict filters. Try clicking{" "}
-                <strong>Find More Outliers</strong> again or adjusting your filters.
+                cleared all of your current filters. Try adjusting your filters or clicking{" "}
+                <strong>Find More Outliers</strong> again.
               </span>
             ) : (
               <span>
@@ -892,50 +911,147 @@ export function SearchWorkspace() {
           ))}
         </div>
       ) : posts.length === 0 ? (
-        /* Clear Empty State making "Find More Outliers" immediately obvious */
+        /* Clear Empty State distinguishing filter mismatch vs unfetched topic/creator */
         <div className="mt-10 rounded-2xl border border-[#E5E7EB] bg-white px-6 py-14 text-center shadow-card">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F3E8FF] text-[#8A12DC]">
             <Sparkles className="h-6 w-6" />
           </div>
-          <h2 className="mt-4 text-lg font-bold text-[#0F172A]">
-            No matching outliers in the shared library yet
-          </h2>
-          <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
-            We searched the shared database first with zero API wait. Click below to search X live
-            for genuine outlier posts matching{" "}
-            <span className="font-semibold text-[#0F172A]">
-              {activeMode === "creator" && activeHandle ? `@${activeHandle}` : `"${activeQuery}"`}
-            </span>
-            .
-          </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={handleFindMoreOutliers}
-              disabled={discovering}
-              className="shadow-glow inline-flex h-11 items-center gap-2 rounded-full bg-[#8A12DC] px-7 text-sm font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-60 cursor-pointer"
-            >
-              {discovering ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Searching X live...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" />
+          {activeMode === "creator" &&
+          creatorProfile &&
+          filters.maxFollowers !== null &&
+          creatorProfile.followers >= filters.maxFollowers &&
+          unfilteredMatchCount > 0 ? (
+            <>
+              <h2 className="mt-4 text-lg font-bold text-[#0F172A]">
+                @{creatorProfile.handle} has {creatorProfile.followers.toLocaleString()} followers
+              </h2>
+              <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
+                There {unfilteredMatchCount === 1 ? "is" : "are"}{" "}
+                <span className="font-semibold text-[#0F172A]">{unfilteredMatchCount}</span> stored{" "}
+                {unfilteredMatchCount === 1 ? "post" : "posts"} from @{creatorProfile.handle} in the
+                shared library, but your{" "}
+                <span className="font-semibold text-[#0F172A]">
+                  Max Followers (&lt; {filters.maxFollowers.toLocaleString()})
+                </span>{" "}
+                filter is hiding them.
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => applyFilterChange({ maxFollowers: null })}
+                  className="shadow-glow inline-flex h-11 items-center gap-2 rounded-full bg-[#8A12DC] px-7 text-sm font-semibold text-white transition hover:bg-[#6E0DB1] cursor-pointer"
+                >
+                  Remove Follower Limit
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFindMoreOutliers}
+                  disabled={discovering}
+                  className="inline-flex h-11 items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-5 text-sm font-semibold text-[#0F172A] transition hover:bg-[#F7F7FB] disabled:opacity-60 cursor-pointer"
+                >
+                  <Sparkles className="h-4 w-4 text-[#8A12DC]" />
                   Find More Outliers
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setFiltersOpen(true)}
-              className="inline-flex h-11 items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-5 text-sm font-semibold text-[#0F172A] transition hover:bg-[#F7F7FB] cursor-pointer"
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-              Adjust Filters
-            </button>
-          </div>
+                </button>
+              </div>
+            </>
+          ) : unfilteredMatchCount > 0 ? (
+            <>
+              <h2 className="mt-4 text-lg font-bold text-[#0F172A]">
+                {unfilteredMatchCount} stored {unfilteredMatchCount === 1 ? "post" : "posts"} hidden
+                by your active filters
+              </h2>
+              <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
+                The shared library has {unfilteredMatchCount}{" "}
+                {unfilteredMatchCount === 1 ? "post" : "posts"} for{" "}
+                <span className="font-semibold text-[#0F172A]">
+                  {activeMode === "creator" && activeHandle ? `@${activeHandle}` : `"${activeQuery}"`}
+                </span>
+                , but none met every currently selected threshold. You can search X for more or
+                broaden your filters.
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleFindMoreOutliers}
+                  disabled={discovering}
+                  className="shadow-glow inline-flex h-11 items-center gap-2 rounded-full bg-[#8A12DC] px-7 text-sm font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-60 cursor-pointer"
+                >
+                  {discovering ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Searching X live...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" />
+                      Find More Outliers
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyFilterChange({
+                      maxFollowers: null,
+                      minViews: null,
+                      minRatio: null,
+                      requireBookmarksGtLikes: false,
+                      maxAgeDays: null,
+                    })
+                  }
+                  className="inline-flex h-11 items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-5 text-sm font-semibold text-[#0F172A] transition hover:bg-[#F7F7FB] cursor-pointer"
+                >
+                  <SlidersHorizontal className="h-4 w-4" />
+                  Show All Stored Posts
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <h2 className="mt-4 text-lg font-bold text-[#0F172A]">
+                {activeMode === "creator" && activeHandle
+                  ? `@${activeHandle} hasn't been fetched from X yet`
+                  : "No matching outliers in the shared library yet"}
+              </h2>
+              <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
+                We searched the shared database first with zero API wait. Click{" "}
+                <span className="font-semibold text-[#0F172A]">Find More Outliers</span> to search X
+                live for{" "}
+                <span className="font-semibold text-[#0F172A]">
+                  {activeMode === "creator" && activeHandle ? `@${activeHandle}` : `"${activeQuery}"`}
+                </span>
+                .
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleFindMoreOutliers}
+                  disabled={discovering}
+                  className="shadow-glow inline-flex h-11 items-center gap-2 rounded-full bg-[#8A12DC] px-7 text-sm font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-60 cursor-pointer"
+                >
+                  {discovering ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Searching X live...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" />
+                      Find More Outliers
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen(true)}
+                  className="inline-flex h-11 items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-5 text-sm font-semibold text-[#0F172A] transition hover:bg-[#F7F7FB] cursor-pointer"
+                >
+                  <SlidersHorizontal className="h-4 w-4" />
+                  Adjust Filters
+                </button>
+              </div>
+            </>
+          )}
         </div>
       ) : (
         /* Visual Post Cards Grid */

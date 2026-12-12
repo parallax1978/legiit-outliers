@@ -209,7 +209,7 @@ function buildTopicDiscoveryPrompt(
   excludePostIds: string[],
   excludeHandles: string[],
   roundIndex: number,
-  fromDate: string,
+  fromDate: string | null,
   today: string,
 ): { system: string; user: string } {
   const minViewsHint = filters.minViews ?? 10000;
@@ -258,8 +258,9 @@ function buildTopicDiscoveryPrompt(
     "7. Reject look-alike off-topic posts (e.g. a person's name or unrelated industry that happens to share a word).",
   ].join("\n");
 
+  const windowPhrase = fromDate ? `published between ${fromDate} and ${today}` : "published at any time";
   const user = [
-    `Today is ${today} (UTC). Find fresh, genuinely relevant, high-performing X posts about "${query}" published between ${fromDate} and ${today}.`,
+    `Today is ${today} (UTC). Find fresh, genuinely relevant, high-performing X posts about "${query}" ${windowPhrase}.`,
     strategy,
     excludedIdsNote,
     excludedHandlesNote,
@@ -274,7 +275,7 @@ function buildTopicDiscoveryPrompt(
 function buildCreatorDiscoveryPrompt(
   handle: string,
   excludePostIds: string[],
-  fromDate: string,
+  fromDate: string | null,
   today: string,
 ): { system: string; user: string } {
   const excludedIdsNote =
@@ -291,9 +292,10 @@ function buildCreatorDiscoveryPrompt(
     "4. Do NOT call x_user_search in this step — focus tool calls on searching posts from this handle across Top and Latest sort orders.",
   ].join("\n");
 
+  const windowPhrase = fromDate ? `published between ${fromDate} and ${today}` : "from any time (no date cutoff — include their all-time top posts as well as recent posts)";
   const user = [
-    `Today is ${today} (UTC). Find public original X posts authored by @${handle} published between ${fromDate} and ${today}.`,
-    `Run 2-3 parallel x_keyword_search calls with count=10:`,
+    `Today is ${today} (UTC). Find public original X posts authored by @${handle} ${windowPhrase}.`,
+    `Run 3 parallel x_keyword_search calls with count=10:`,
     `1. from:${handle} -is:retweet -is:reply (sort Top)`,
     `2. from:${handle} -is:retweet -is:reply min_faves:20 (sort Top)`,
     `3. from:${handle} -is:retweet -is:reply (sort Latest)`,
@@ -451,27 +453,29 @@ export async function discoverOutliersWithGrok(params: {
   roundIndex?: number;
 }): Promise<DiscoveryResult> {
   const { query, creatorHandle, filters, excludePostIds, excludeHandles = [], roundIndex = 0 } = params;
-  const maxAgeDays = filters.maxAgeDays ?? 90;
+  const maxAgeDays = filters.maxAgeDays;
   const today = addDaysIso(0);
-  const fromDate = addDaysIso(-maxAgeDays);
-  const toDateExclusive = addDaysIso(1);
+  const fromDate = maxAgeDays !== null ? addDaysIso(-maxAgeDays) : null;
+  const toDateExclusive = maxAgeDays !== null ? addDaysIso(1) : null;
 
   const prompt = creatorHandle
     ? buildCreatorDiscoveryPrompt(creatorHandle, excludePostIds, fromDate, today)
     : buildTopicDiscoveryPrompt(query, filters, excludePostIds, excludeHandles, roundIndex, fromDate, today);
 
   // Step A: Discover real posts via Grok x_search (never set allowed_x_handles on tool)
+  const xSearchTool: Record<string, unknown> = {
+    type: "x_search",
+    enable_image_understanding: false,
+    enable_video_understanding: false,
+  };
+  if (fromDate && toDateExclusive) {
+    xSearchTool.from_date = fromDate;
+    xSearchTool.to_date = toDateExclusive;
+  }
+
   const stepA = await callGrokResponses<{ posts: RawDiscoveredPost[] }>({
     model: DEFAULT_MODEL,
-    tools: [
-      {
-        type: "x_search",
-        from_date: fromDate,
-        to_date: toDateExclusive,
-        enable_image_understanding: false,
-        enable_video_understanding: false,
-      },
-    ],
+    tools: [xSearchTool],
     tool_choice: "auto",
     max_turns: 5,
     temperature: 0.7,

@@ -7,10 +7,18 @@ import { parseSearchIntent, type OutlierPost, type SearchFilters } from "./types
 // while unrelated topics & homonyms (e.g. SEO -> singer Seo Yoon, fitness, paid ads) score <= 0.788.
 export const SEMANTIC_SIMILARITY_THRESHOLD = 0.793;
 
+export interface CreatorProfileSummary {
+  handle: string;
+  name: string | null;
+  followers: number;
+}
+
 export interface DatabaseSearchResult {
   posts: OutlierPost[];
   mode: "creator" | "topic";
   creatorHandle: string | null;
+  creatorProfile: CreatorProfileSummary | null;
+  unfilteredMatchCount: number;
   totalLibraryPosts: number;
   existingTopicPostIds: string[];
 }
@@ -81,19 +89,38 @@ export async function searchDatabaseOutliers(params: {
     similarity: typeof row.similarity === "number" ? row.similarity : null,
   }));
 
-  // Also fetch broader existing post IDs for this topic/creator (even if they didn't pass strict filters)
-  // so clicking "Find More Outliers" instructs Grok to exclude EVERY post we've already seen for this search!
+  // Also fetch broader existing post IDs + unfiltered match count + cached creator profile
+  // so clicking "Find More Outliers" excludes already-seen posts AND the UI clearly explains
+  // when stored posts exist in the DB but were hidden by active filters (e.g. follower limit).
   let existingTopicPostIds: string[] = posts.map((p) => p.x_post_id);
+  let unfilteredMatchCount = posts.length;
+  let creatorProfile: CreatorProfileSummary | null = null;
+
   if (mode === "creator" && creatorHandle) {
-    const { data: allCreatorPosts } = await admin
-      .from("outliers_posts")
-      .select("x_post_id")
-      .ilike("author_handle", creatorHandle)
-      .order("posted_at", { ascending: false })
-      .limit(80);
+    const [{ data: allCreatorPosts, count: creatorPostCount }, { data: creatorRow }] = await Promise.all([
+      admin
+        .from("outliers_posts")
+        .select("x_post_id", { count: "exact" })
+        .ilike("author_handle", creatorHandle)
+        .order("posted_at", { ascending: false })
+        .limit(80),
+      admin
+        .from("outliers_creators")
+        .select("handle, display_name, followers_count")
+        .eq("handle", creatorHandle.toLowerCase())
+        .maybeSingle(),
+    ]);
+    unfilteredMatchCount = creatorPostCount ?? (allCreatorPosts?.length ?? 0);
     existingTopicPostIds = Array.from(
       new Set([...existingTopicPostIds, ...(allCreatorPosts ?? []).map((r) => r.x_post_id)]),
     );
+    if (creatorRow) {
+      creatorProfile = {
+        handle: creatorRow.handle,
+        name: creatorRow.display_name,
+        followers: creatorRow.followers_count,
+      };
+    }
   } else if (mode === "topic" && queryEmbeddingVector) {
     const { data: broaderMatches } = await admin.rpc("search_outliers_posts", {
       p_query_embedding: queryEmbeddingVector,
@@ -104,15 +131,14 @@ export async function searchDatabaseOutliers(params: {
       p_min_ratio: null,
       p_require_bookmarks_gt_likes: false,
       p_max_age_days: null,
-      p_min_similarity: 0.785,
+      p_min_similarity: SEMANTIC_SIMILARITY_THRESHOLD,
       p_sort_by: "newest",
       p_limit: 80,
     });
+    const broaderList = (broaderMatches ?? []) as Array<{ x_post_id: string }>;
+    unfilteredMatchCount = Math.max(posts.length, broaderList.length);
     existingTopicPostIds = Array.from(
-      new Set([
-        ...existingTopicPostIds,
-        ...((broaderMatches ?? []) as Array<{ x_post_id: string }>).map((r) => r.x_post_id),
-      ]),
+      new Set([...existingTopicPostIds, ...broaderList.map((r) => r.x_post_id)]),
     );
   }
 
@@ -120,6 +146,8 @@ export async function searchDatabaseOutliers(params: {
     posts,
     mode,
     creatorHandle,
+    creatorProfile,
+    unfilteredMatchCount,
     totalLibraryPosts: totalLibraryPosts ?? 0,
     existingTopicPostIds,
   };
