@@ -89,6 +89,19 @@ export async function claimFirstDiscovery(
   return { alreadyExisted: false, discoveryCount: 1 };
 }
 
+export async function releaseFirstDiscoveryClaim(
+  query: string,
+  creatorHandle: string | null,
+): Promise<void> {
+  const admin = createAdminClient();
+  const queryKey = normalizeSearchKey(query, creatorHandle);
+  await admin
+    .from("outliers_search_history")
+    .delete()
+    .eq("query_key", queryKey)
+    .eq("discovery_count", 1);
+}
+
 export async function recordDiscoveryRun(
   query: string,
   creatorHandle: string | null,

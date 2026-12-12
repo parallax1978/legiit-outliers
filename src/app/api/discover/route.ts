@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { discoverOutliersWithGrok } from "@/lib/grok";
-import { claimFirstDiscovery, recordDiscoveryRun, searchDatabaseOutliers } from "@/lib/search";
+import {
+  claimFirstDiscovery,
+  recordDiscoveryRun,
+  releaseFirstDiscoveryClaim,
+  searchDatabaseOutliers,
+} from "@/lib/search";
 import { createClient } from "@/lib/supabase/server";
 import { defaultsForMode, parseSearchIntent, type SearchFilters } from "@/lib/types";
 
@@ -77,6 +82,7 @@ export async function POST(request: Request) {
     sortBy: f?.sortBy ?? base.sortBy,
   };
 
+  let claimedAutoDiscovery = false;
   try {
     // Server-side guard for automatic first-time search discovery:
     // Claim the query_key atomically so simultaneous requests or repeat searches NEVER double-bill Grok.
@@ -95,6 +101,7 @@ export async function POST(request: Request) {
           discovery: null,
         });
       }
+      claimedAutoDiscovery = true;
     } else {
       await recordDiscoveryRun(trimmed, creatorHandle);
     }
@@ -211,6 +218,9 @@ export async function POST(request: Request) {
       },
     });
   } catch (err) {
+    if (claimedAutoDiscovery) {
+      await releaseFirstDiscoveryClaim(trimmed, creatorHandle).catch(() => {});
+    }
     console.error("Grok discovery error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Live X discovery failed" },
