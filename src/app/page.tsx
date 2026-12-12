@@ -92,7 +92,7 @@ export default async function HomePage() {
   ];
 
   return (
-    <div className="min-h-screen bg-white text-[#0F172A]">
+    <div className="min-h-screen overflow-x-clip bg-white text-[#0F172A]">
       {/* Sticky Top Header (matching legiitkeywords.com 53px bar) */}
       <header className="sticky top-0 z-30 h-[53px] border-b border-[#E5E7EB] bg-white/90 backdrop-blur">
         <div className="mx-auto flex h-full max-w-5xl items-center justify-between px-4 sm:px-6">
@@ -146,7 +146,7 @@ export default async function HomePage() {
       {/* Dark Plum Hero Section (matching legiitkeywords.com .hero-dark) */}
       <section className="hero-dark relative overflow-hidden py-16 text-white sm:py-24">
         <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 sm:px-6 lg:grid-cols-[1.08fr_1fr]">
-          <div>
+          <div className="min-w-0">
             <p className="eyebrow text-[#E9D5FF]">OUTLIER DISCOVERY FOR X</p>
             <h1 className="mt-4 text-4xl font-bold leading-[1.1] tracking-tight text-white sm:text-5xl">
               Find the X posts that
@@ -169,11 +169,11 @@ export default async function HomePage() {
           </div>
 
           {/* Right Floating Preview Card */}
-          <div className="relative">
-            <div className="shadow-pop relative rounded-2xl bg-white p-6 text-[#0F172A]">
+          <div className="relative min-w-0">
+            <div className="shadow-pop relative min-w-0 rounded-2xl bg-white p-5 text-[#0F172A] sm:p-6">
               {/* Top-right floating proof pill */}
-              <div className="shadow-pop absolute -top-4 right-4 flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3.5 py-2">
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#DCFCE7] text-[#15803D]">
+              <div className="shadow-pop absolute -top-4 right-2 flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 sm:right-4 sm:px-3.5 sm:py-2">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#DCFCE7] text-[#15803D]">
                   <TrendingUp className="h-3.5 w-3.5" />
                 </span>
                 <div>
@@ -187,10 +187,10 @@ export default async function HomePage() {
               </div>
 
               {featured ? (
-                <div>
+                <div className="min-w-0">
                   <p className="eyebrow text-[#8A12DC]">LIVE OUTLIER FROM THE LIBRARY</p>
-                  <div className="mt-3 flex items-center justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="mt-3 flex items-center justify-between gap-2.5 sm:gap-3">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       {featured.author_avatar_url ? (
                         <img
                           src={featured.author_avatar_url}
@@ -203,11 +203,11 @@ export default async function HomePage() {
                           {(featured.author_name || featured.author_handle).slice(0, 2).toUpperCase()}
                         </div>
                       )}
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-bold text-[#0F172A]">
                           {featured.author_name || `@${featured.author_handle}`}
                         </div>
-                        <div className="text-xs text-[#64748B]">
+                        <div className="truncate text-xs text-[#64748B]">
                           @{featured.author_handle} ·{" "}
                           <span className="font-semibold text-[#8A12DC]">
                             {formatCompactNumber(featured.author_followers)} followers
@@ -220,7 +220,7 @@ export default async function HomePage() {
                     </span>
                   </div>
 
-                  <p className="mt-3.5 line-clamp-4 text-sm leading-relaxed text-[#0F172A] whitespace-pre-line">
+                  <p className="mt-3.5 line-clamp-4 text-sm leading-relaxed text-[#0F172A] whitespace-pre-line break-words [overflow-wrap:anywhere]">
                     {featured.post_text}
                   </p>
 
@@ -339,15 +339,15 @@ export default async function HomePage() {
               {samplePosts.map((post) => (
                 <div
                   key={post.id}
-                  className="flex flex-col justify-between rounded-xl border border-[#E5E7EB] bg-white p-5 shadow-card"
+                  className="flex min-w-0 flex-col justify-between rounded-xl border border-[#E5E7EB] bg-white p-5 shadow-card"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-bold text-[#0F172A]">
                           {post.author_name || `@${post.author_handle}`}
                         </div>
-                        <div className="text-xs text-[#64748B]">
+                        <div className="truncate text-xs text-[#64748B]">
                           @{post.author_handle} · {formatCompactNumber(post.author_followers)} followers
                         </div>
                       </div>
@@ -355,7 +355,7 @@ export default async function HomePage() {
                         {formatRatio(post.views_to_followers_ratio)}
                       </span>
                     </div>
-                    <p className="mt-3 line-clamp-5 text-sm leading-relaxed text-[#0F172A] whitespace-pre-line">
+                    <p className="mt-3 line-clamp-5 text-sm leading-relaxed text-[#0F172A] whitespace-pre-line break-words [overflow-wrap:anywhere]">
                       {post.post_text}
                     </p>
                   </div>

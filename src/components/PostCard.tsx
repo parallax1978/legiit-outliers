@@ -86,11 +86,11 @@ export function PostCard({
   }
 
   return (
-    <article className="group relative flex flex-col justify-between rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-card transition-all hover:border-[#D8B4FE]">
-      <div>
+    <article className="group relative flex min-w-0 max-w-full flex-col justify-between rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-card transition-all hover:border-[#D8B4FE] sm:p-5">
+      <div className="min-w-0">
         {/* Creator Header */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
+        <div className="flex items-start justify-between gap-2.5 sm:gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
             {post.author_avatar_url && !avatarFailed ? (
               <img
                 src={post.author_avatar_url}
@@ -106,7 +106,7 @@ export function PostCard({
               </div>
             )}
 
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="truncate text-[14px] font-semibold text-[#0F172A]">
                   {post.author_name || `@${post.author_handle}`}
@@ -117,18 +117,18 @@ export function PostCard({
                   </span>
                 )}
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B]">
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[#64748B]">
                 {onSearchCreator ? (
                   <button
                     type="button"
                     onClick={() => onSearchCreator(post.author_handle)}
-                    className="font-medium text-[#64748B] hover:text-[#8A12DC] cursor-pointer"
+                    className="max-w-full truncate font-medium text-[#64748B] hover:text-[#8A12DC] cursor-pointer"
                     title={`Search outlier posts from @${post.author_handle}`}
                   >
                     @{post.author_handle}
                   </button>
                 ) : (
-                  <span className="font-medium">@{post.author_handle}</span>
+                  <span className="max-w-full truncate font-medium">@{post.author_handle}</span>
                 )}
                 <span>·</span>
                 <span
@@ -136,7 +136,7 @@ export function PostCard({
                     isUnder5k ? "text-[#8A12DC]" : "text-[#475569]"
                   }`}
                 >
-                  <Users className="h-3 w-3" />
+                  <Users className="h-3 w-3 shrink-0" />
                   {formatCompactNumber(post.author_followers)} followers
                 </span>
               </div>
@@ -158,7 +158,7 @@ export function PostCard({
         </div>
 
         {/* Post Content */}
-        <div className="mt-3.5 text-[14.5px] leading-[1.6] text-[#0F172A] whitespace-pre-line break-words">
+        <div className="mt-3.5 text-[14.5px] leading-[1.6] text-[#0F172A] whitespace-pre-line break-words [overflow-wrap:anywhere]">
           {displayedText}
           {isLongText && (
             <button

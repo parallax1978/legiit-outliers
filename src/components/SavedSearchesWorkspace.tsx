@@ -92,7 +92,7 @@ export function SavedSearchesWorkspace() {
         </div>
         <Link
           href="/search"
-          className="inline-flex h-10 items-center gap-1.5 self-start rounded-full border border-[#E5E7EB] bg-white px-4 text-xs font-semibold text-[#0F172A] transition hover:border-[#8A12DC] hover:text-[#8A12DC] sm:self-auto"
+          className="inline-flex h-10 shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-full border border-[#E5E7EB] bg-white px-4 text-xs font-semibold text-[#0F172A] transition hover:border-[#8A12DC] hover:text-[#8A12DC] sm:self-auto"
         >
           <Search className="h-3.5 w-3.5" />
           New Search

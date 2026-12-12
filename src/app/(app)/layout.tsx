@@ -17,7 +17,7 @@ export default async function AuthenticatedAppLayout({
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F7FB] text-[#0F172A]">
+    <div className="min-h-screen overflow-x-clip bg-[#F7F7FB] text-[#0F172A]">
       <AppHeader userEmail={user.email ?? ""} />
       <main>{children}</main>
     </div>
