@@ -127,6 +127,7 @@ export function SearchWorkspace() {
   const [savedSearchDone, setSavedSearchDone] = useState(false);
 
   const lastAutoSearchedKey = useRef<string>("");
+  const prevUrlQueryRef = useRef<string>(initialQuery);
 
   // Load user's saved posts & collections once on mount
   const loadUserLibrary = useCallback(async () => {
@@ -212,25 +213,58 @@ export function SearchWorkspace() {
     [router],
   );
 
-  // Sync with URL query parameters (e.g. clicking a Saved Search or landing with ?q=SEO)
+  const clearSearchToHome = useCallback(
+    (updateUrl = true) => {
+      lastAutoSearchedKey.current = "";
+      setHasSearched(false);
+      setInputValue("");
+      setActiveQuery("");
+      setForceCreator(false);
+      setPosts([]);
+      setExistingIds([]);
+      setUnfilteredMatchCount(0);
+      setCreatorProfile(null);
+      setDiscoveryBanner(null);
+      setError(null);
+      setSavedSearchDone(false);
+      if (updateUrl) {
+        router.push("/search", { scroll: false });
+      }
+    },
+    [router],
+  );
+
+  // Sync with URL query parameters (e.g. clicking a Saved Search, logo, Search nav link, or Back)
   useEffect(() => {
     const q = searchParams.get("q") ?? "";
+    const prevQ = prevUrlQueryRef.current;
+    prevUrlQueryRef.current = q;
+
+    if (!q.trim()) {
+      if (prevQ.trim()) {
+        clearSearchToHome(false);
+      }
+      return;
+    }
     const creator = searchParams.get("creator") === "1";
     const parsedFilters = filtersFromParams(searchParams);
     const key = `${q}|${creator}|${JSON.stringify(parsedFilters)}`;
-    if (q.trim() && key !== lastAutoSearchedKey.current) {
+    if (key !== lastAutoSearchedKey.current) {
       lastAutoSearchedKey.current = key;
       setInputValue(q);
       setForceCreator(creator);
       setFilters(parsedFilters);
       void runDatabaseSearch(q, parsedFilters, creator, false);
     }
-  }, [searchParams, runDatabaseSearch]);
+  }, [searchParams, runDatabaseSearch, clearSearchToHome]);
 
   function handleFormSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = inputValue.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      clearSearchToHome(true);
+      return;
+    }
     const intent = parseSearchIntent(trimmed);
     const useCreator = forceCreator || intent.mode === "creator";
     const nextKey = `${trimmed}|${useCreator}|${JSON.stringify(filters)}`;
@@ -681,6 +715,20 @@ export function SearchWorkspace() {
             aria-label="Search keyword, topic, industry, or X username"
             className="h-9 min-w-0 flex-1 bg-transparent text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none"
           />
+          {inputValue && (
+            <button
+              type="button"
+              onClick={() => {
+                setInputValue("");
+                setForceCreator(false);
+              }}
+              className="rounded-full p-1 text-[#94A3B8] transition hover:bg-[#F7F7FB] hover:text-[#0F172A] cursor-pointer"
+              aria-label="Clear search input"
+              title="Clear input"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setForceCreator((prev) => !prev)}
@@ -703,7 +751,17 @@ export function SearchWorkspace() {
           </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => clearSearchToHome(true)}
+            className="inline-flex h-11 items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-4 text-xs font-semibold text-[#64748B] transition hover:border-[#D1D5DB] hover:bg-[#F7F7FB] hover:text-[#0F172A] cursor-pointer"
+            title="Clear search and return to search home"
+          >
+            <X className="h-3.5 w-3.5" />
+            Clear Search
+          </button>
+
           <button
             type="button"
             onClick={() => setFiltersOpen((prev) => !prev)}

@@ -247,24 +247,24 @@ function buildTopicDiscoveryPrompt(
       : "";
 
   const system = [
-    "You discover high-performing public X posts using x_keyword_search and x_semantic_search.",
+    "You discover public X posts using x_keyword_search and x_semantic_search.",
     "STRICT RULES:",
     "1. Return ONLY real posts returned by your X search tools in this request. NEVER invent, guess, or recall any post, URL, text, timestamp, media URL, or metric.",
-    "2. Do NOT call x_user_search or x_thread_fetch in this step — spend ALL tool calls on parallel x_keyword_search and x_semantic_search calls (count=10) to gather 25 to 35 distinct, real candidate posts.",
-    "3. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool. If a number is not returned by the tool, set it to null. NEVER estimate or round.",
-    "4. Copy each post's exact text word-for-word (up to 2,000 chars). Skip link-only posts whose text is just a bare URL with no real content.",
-    "5. For media_urls, copy ONLY exact https://pbs.twimg.com/... image/thumbnail URLs returned by the tool (otherwise []). For author_avatar_url, copy ONLY exact https://pbs.twimg.com/profile_images/... URLs returned by the tool (otherwise null).",
-    `6. Target profile: posts on "${query}" (and closely related sub-topics) with >${minViewsHint.toLocaleString()} views, ideally from smaller independent creators (<${maxFollowersHint.toLocaleString()} followers, especially <5,000). ${bookmarkHint}`,
-    "7. Reject look-alike off-topic posts (e.g. a person's name or unrelated industry that happens to share a word).",
+    "2. Do NOT call x_user_search or x_thread_fetch in this step — spend ALL tool calls on parallel x_keyword_search and x_semantic_search calls (count=10) to gather 25 to 40 distinct, real posts.",
+    "3. Return EVERY genuine post returned by your X searches (up to 40 posts). Do NOT omit posts that fail view, bookmark, or follower thresholds — our shared database stores every real discovered post and applies filters afterward.",
+    "4. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool. If a number is not returned by the tool, set it to null. NEVER estimate or round.",
+    "5. Copy each post's exact text word-for-word (up to 2,000 chars).",
+    "6. For media_urls, copy ONLY exact https://pbs.twimg.com/... image/thumbnail URLs returned by the tool (otherwise []). For author_avatar_url, copy ONLY exact https://pbs.twimg.com/profile_images/... URLs returned by the tool (otherwise null).",
+    `7. Aim your search queries at "${query}" (and closely related sub-topics) targeting posts with >${minViewsHint.toLocaleString()} views from smaller independent creators (<${maxFollowersHint.toLocaleString()} followers, especially <5,000). ${bookmarkHint}`,
   ].join("\n");
 
   const windowPhrase = fromDate ? `published between ${fromDate} and ${today}` : "published at any time";
   const user = [
-    `Today is ${today} (UTC). Find fresh, genuinely relevant, high-performing X posts about "${query}" ${windowPhrase}.`,
+    `Today is ${today} (UTC). Search X for fresh, genuinely relevant, high-performing posts about "${query}" ${windowPhrase}.`,
     strategy,
     excludedIdsNote,
     excludedHandlesNote,
-    `Return up to 30 distinct, genuine posts from your searches (prioritizing posts with views > ${minViewsHint}${filters.requireBookmarksGtLikes ? " and bookmarks > likes" : ""}). Include all real on-topic candidates you retrieved with exact transcribed metrics.`,
+    `Return EVERY distinct genuine post returned by your searches (up to 40 posts) with exact transcribed metrics so all discovered posts can be saved to the shared database.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -287,9 +287,10 @@ function buildCreatorDiscoveryPrompt(
     "You retrieve public X posts from a specific creator using x_keyword_search.",
     "STRICT RULES:",
     "1. Return ONLY real posts returned by your X search tools in this request. NEVER invent any post, URL, text, timestamp, or metric.",
-    "2. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown.",
-    "3. Copy exact text word-for-word and exact pbs.twimg.com media/avatar URLs if shown.",
-    "4. Do NOT call x_user_search in this step — focus tool calls on searching posts from this handle across Top and Latest sort orders.",
+    "2. Return EVERY distinct genuine post returned by your searches (up to 40 posts) — do NOT drop posts based on engagement or date; our shared database stores every discovered post and filters afterward.",
+    "3. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown.",
+    "4. Copy exact text word-for-word and exact pbs.twimg.com media/avatar URLs if shown.",
+    "5. Do NOT call x_user_search in this step — focus tool calls on searching posts from this handle across Top and Latest sort orders.",
   ].join("\n");
 
   const windowPhrase = fromDate ? `published between ${fromDate} and ${today}` : "from any time (no date cutoff — include their all-time top posts as well as recent posts)";
@@ -300,7 +301,7 @@ function buildCreatorDiscoveryPrompt(
     `2. from:${handle} -is:retweet -is:reply min_faves:20 (sort Top)`,
     `3. from:${handle} -is:retweet -is:reply (sort Latest)`,
     excludedIdsNote,
-    `Return all distinct original posts authored by @${handle} that you retrieved, with exact metrics.`,
+    `Return EVERY distinct genuine post you retrieved with exact metrics so all discovered posts are stored in the shared database.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -512,21 +513,32 @@ export async function discoverOutliersWithGrok(params: {
     reposts: number | null;
   }> = [];
 
+function snowflakeToIso(postId: string): string | null {
+  try {
+    const idBig = BigInt(postId);
+    const ms = Number((idBig >> BigInt(22)) + BigInt(1288834974657));
+    if (!Number.isFinite(ms) || ms < 1288834974657 || ms > Date.now() + 86_400_000) return null;
+    return new Date(ms).toISOString();
+  } catch {
+    return null;
+  }
+}
+
   for (const raw of stepA.posts ?? []) {
     const postId = extractPostId(raw.post_id, raw.url);
     const handle = normalizeHandle(raw.author_handle);
     if (!postId || !handle) continue;
-    if (creatorHandle && handle !== creatorHandle.toLowerCase()) continue;
     if (seenInBatch.has(postId)) continue;
 
     const text = cleanText(raw.text ?? "");
-    if (text.length < 12) continue;
-    // Skip bare URL-only stubs (e.g. X article links with no text body)
-    if (/^https?:\/\/\S+$/.test(text)) continue;
+    const mediaUrls = sanitizeMediaUrls(raw.media_urls);
+    if (text.length === 0 && mediaUrls.length === 0) continue;
 
     const parsedDate = raw.posted_at ? Date.parse(raw.posted_at) : NaN;
-    if (!Number.isFinite(parsedDate)) continue;
-    const postedIso = new Date(parsedDate).toISOString();
+    const postedIso = Number.isFinite(parsedDate)
+      ? new Date(parsedDate).toISOString()
+      : snowflakeToIso(postId);
+    if (!postedIso) continue;
 
     seenInBatch.add(postId);
     validCandidates.push({
@@ -536,7 +548,7 @@ export async function discoverOutliersWithGrok(params: {
       author_name: raw.author_name ? cleanText(raw.author_name).slice(0, 120) : null,
       author_avatar_url: sanitizeAvatarUrl(raw.author_avatar_url),
       post_text: text.slice(0, 4000),
-      media_urls: sanitizeMediaUrls(raw.media_urls),
+      media_urls: mediaUrls,
       posted_at: postedIso,
       views: safeInt(raw.views),
       likes: safeInt(raw.likes),
@@ -578,7 +590,7 @@ export async function discoverOutliersWithGrok(params: {
   let newEmbeddings: number[][] = [];
   if (newCandidates.length > 0) {
     try {
-      newEmbeddings = await embedTexts(newCandidates.map((c) => c.post_text));
+      newEmbeddings = await embedTexts(newCandidates.map((c) => c.post_text || `@${c.author_handle}`));
     } catch (err) {
       console.error("Embedding generation error for discovered posts:", err);
       newEmbeddings = [];
@@ -651,7 +663,11 @@ export async function discoverOutliersWithGrok(params: {
     );
   }
 
-  const qualifyingNewPosts = storedNewRows.filter((post) => matchesFilters(post, filters));
+  const qualifyingNewPosts = storedNewRows.filter(
+    (post) =>
+      (!creatorHandle || post.author_handle.toLowerCase() === creatorHandle.toLowerCase()) &&
+      matchesFilters(post, filters),
+  );
 
   return {
     discoveredCount: validCandidates.length,
