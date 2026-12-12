@@ -216,32 +216,34 @@ function buildTopicDiscoveryPrompt(
   const minViewsHint = filters.minViews ?? 10000;
   const maxFollowersHint = filters.maxFollowers ?? 10000;
   const highBreakout = (filters.minRatio ?? 0) >= 15 || minViewsHint >= 10000;
-  const favesMid = highBreakout ? 250 : 80;
-  const favesHigh = highBreakout ? 500 : 180;
+  const favesMid = highBreakout ? 200 : 60;
+  const favesHigh = highBreakout ? 450 : 150;
+  const cleanQ = query.trim().replace(/"/g, "");
+  const qTerm = /\s/.test(cleanQ) ? `"${cleanQ}"` : cleanQ;
 
   const bookmarkHint = filters.requireBookmarksGtLikes
-    ? "PRIORITIZE high-save posts where bookmarks > likes (tier lists, cheat sheets, guides, protocols, checklists, templates, step-by-step frameworks, resource lists, swipe files)."
+    ? "PRIORITIZE high-save posts where bookmarks > likes (guides, checklists, protocols, tier lists, cheat sheets, templates, step-by-step frameworks, resource lists)."
     : "Look for high-engagement breakout posts with strong views and saves.";
 
   const angleStrategies = [
-    `Round 1 focus (HIGH-BOOKMARK VIRAL BREAKOUTS): Call ALL 5 SHORT X searches TOGETHER in your FIRST turn (mode Top, count=10 each). Keep every x_keyword_search query SHORT (2-4 words + min_faves + -is:retweet -is:reply) — NEVER use long OR chains!
-  1. \`${query} guide min_faves:${favesHigh} -is:retweet -is:reply\`
-  2. \`${query} bookmark min_faves:${favesMid} -is:retweet -is:reply\`
-  3. \`${query} "tier list" min_faves:${favesMid} -is:retweet -is:reply\`
-  4. One SHORT adjacent sub-topic query for "${query}" paired with \`guide\` or \`protocol\` and \`min_faves:${favesHigh} -is:retweet -is:reply\`
-  5. x_semantic_search for viral high-bookmark ${query} guides, tier lists, cheat sheets, or checklists from smaller independent X accounts`,
-    `Round 2 focus (FRESH SUB-TOPICS & VIRAL FORMATS): Call ALL 5 SHORT X searches TOGETHER in your FIRST turn (mode Top, count=10 each):
-  1. \`${query} "cheat sheet" min_faves:${favesMid} -is:retweet -is:reply\`
-  2. \`${query} protocol min_faves:${favesMid} -is:retweet -is:reply\`
-  3. \`${query} checklist min_faves:${favesMid} -is:retweet -is:reply\`
-  4. One SHORT specific sub-niche query related to "${query}" with \`"step by step"\` or \`framework\` and \`min_faves:${favesMid} -is:retweet -is:reply\`
-  5. x_semantic_search for lesser-known independent creators posting breakout ${query} lessons, resource lists, or playbooks with more bookmarks than likes`,
+    `Round 1 focus (HIGH-BOOKMARK ON-TOPIC BREAKOUTS): Call ALL 5 SHORT X searches TOGETHER in your FIRST turn (mode Top, count=10 each). Keep every x_keyword_search query SHORT (exact topic + 1 format word + min_faves + -is:retweet -is:reply):
+  1. \`${qTerm} guide min_faves:${favesHigh} -is:retweet -is:reply\`
+  2. \`${qTerm} bookmark min_faves:${favesMid} -is:retweet -is:reply\`
+  3. \`${qTerm} checklist min_faves:${favesMid} -is:retweet -is:reply\`
+  4. One SHORT sub-topic query using a core sub-topic of "${cleanQ}" paired with \`guide\` or \`protocol\` and \`min_faves:${favesHigh} -is:retweet -is:reply\`
+  5. x_semantic_search with a strictly on-topic query purely about "${cleanQ}" (e.g. "${cleanQ} practical guide tips lessons breakdown" — do NOT include generic words like "viral" or "small account" in the semantic query string!)`,
+    `Round 2 focus (FRESH SUB-TOPICS & FORMATS): Call ALL 5 SHORT X searches TOGETHER in your FIRST turn (mode Top, count=10 each):
+  1. \`${qTerm} "cheat sheet" min_faves:${favesMid} -is:retweet -is:reply\`
+  2. \`${qTerm} protocol min_faves:${favesMid} -is:retweet -is:reply\`
+  3. \`${qTerm} "tier list" min_faves:${favesMid} -is:retweet -is:reply\`
+  4. One SHORT specific sub-niche query related to "${cleanQ}" with \`"step by step"\` or \`framework\` and \`min_faves:${favesMid} -is:retweet -is:reply\`
+  5. x_semantic_search with a strictly on-topic query about "${cleanQ}" strategies, workflows, and lessons learned`,
     `Round 3+ focus (DEEP FRESH DISCOVERY): Call ALL 5 SHORT X searches TOGETHER in your FIRST turn (mode Top, count=10 each):
-  1. \`${query} template min_faves:${favesMid} -is:retweet -is:reply\`
-  2. \`${query} "save this" min_faves:${favesMid} -is:retweet -is:reply\`
-  3. \`${query} playbook min_faves:${favesMid} -is:retweet -is:reply\`
-  4. One SHORT adjacent sub-topic search related to "${query}" with \`free\` or \`blueprint\` and \`min_faves:${favesMid} -is:retweet -is:reply\`
-  5. x_semantic_search for overlooked breakout ${query} posts with unusually high views and bookmarks`,
+  1. \`${qTerm} template min_faves:${favesMid} -is:retweet -is:reply\`
+  2. \`${qTerm} "save this" min_faves:${favesMid} -is:retweet -is:reply\`
+  3. \`${qTerm} playbook min_faves:${favesMid} -is:retweet -is:reply\`
+  4. One SHORT adjacent sub-topic search related to "${cleanQ}" with \`free\` or \`blueprint\` and \`min_faves:${favesMid} -is:retweet -is:reply\`
+  5. x_semantic_search with a strictly on-topic query about "${cleanQ}" case studies, mistakes, and resources`,
   ];
 
   const strategy = angleStrategies[Math.min(roundIndex, angleStrategies.length - 1)];
@@ -259,21 +261,21 @@ function buildTopicDiscoveryPrompt(
     "STRICT RULES:",
     "1. Return ONLY real posts returned by your X search tools in this request. NEVER invent, guess, or recall any post, URL, text, timestamp, media URL, or metric.",
     "2. SPEED RULE: Issue ALL 5 search tool calls in parallel in your FIRST turn, then immediately output the final JSON. Do NOT call x_user_search or x_thread_fetch.",
-    "3. X SEARCH SYNTAX RULE: Keep every x_keyword_search query SHORT (2-4 words + min_faves + -is:retweet -is:reply). Never use unparenthesized OR chains that pull in off-topic tweets.",
-    `4. STAY STRICTLY ON-TOPIC for "${query}": skip completely unrelated posts (e.g. gaming stats, politics, sports, prayers, or unrelated news that merely share a stray word).`,
-    `5. Aim for posts with >${minViewsHint.toLocaleString()} views (especially 50,000+ views) from independent individual creators (preferring <${maxFollowersHint.toLocaleString()} followers over giant media outlets/brands). ${bookmarkHint}`,
-    "6. Return up to 30 distinct genuine ON-TOPIC posts returned by your searches, ordering high-view posts with bookmarks > likes FIRST. Do NOT drop genuine on-topic posts because of unknown follower counts — our server verifies exact follower counts in the next step and saves every discovered post.",
+    "3. X SEARCH SYNTAX RULE: Keep every x_keyword_search query SHORT. Quote multi-word topics. Never use unparenthesized OR chains that pull in off-topic tweets.",
+    `4. STAY STRICTLY ON-TOPIC for "${cleanQ}": ONLY include posts whose main subject is genuinely "${cleanQ}" (or its direct sub-topics). Discard off-topic viral posts (e.g. YouTube growth, AI bots, gaming, politics, sports, prayers, unrelated crypto/news).`,
+    `5. Aim for posts with >${minViewsHint.toLocaleString()} views (especially 30,000+ views) from independent creators (preferring <${maxFollowersHint.toLocaleString()} followers over giant media outlets/brands). ${bookmarkHint}`,
+    "6. Return up to 25 distinct genuine ON-TOPIC posts returned by your searches, ordering high-view posts with bookmarks > likes FIRST. Do NOT drop genuine on-topic posts because of unknown follower counts — our server verifies exact follower counts in the next step and saves every discovered post.",
     "7. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown. NEVER estimate or round.",
     "8. Copy each post's exact text word-for-word (up to 1,000 chars), exact https://pbs.twimg.com/... media_urls if shown (otherwise []), and exact https://pbs.twimg.com/profile_images/... author_avatar_url if shown (otherwise null).",
   ].join("\n");
 
   const windowPhrase = fromDate ? `published between ${fromDate} and ${today}` : "published at any time";
   const user = [
-    `Today is ${today} (UTC). Search X for fresh, genuinely on-topic, high-performing breakout posts about "${query}" ${windowPhrase}.`,
+    `Today is ${today} (UTC). Search X for fresh, genuinely on-topic, high-performing breakout posts about "${cleanQ}" ${windowPhrase}.`,
     strategy,
     excludedIdsNote,
     excludedHandlesNote,
-    `Return up to 30 distinct genuine ON-TOPIC posts with exact transcribed metrics (putting high-view posts with bookmarks > likes first) so all discovered posts are saved to the shared database.`,
+    `Return up to 25 distinct genuine ON-TOPIC posts with exact transcribed metrics (putting high-view posts with bookmarks > likes first) so all discovered posts are saved to the shared database.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -361,10 +363,10 @@ async function lookupCreatorProfiles(handles: string[]): Promise<Map<string, Raw
 
   if (missing.length === 0) return result;
 
-  // Batch look up missing handles in chunks of up to 16 per Grok call
+  // Batch look up missing handles in parallel chunks of up to 8 per Grok call for low latency
   const chunks: string[][] = [];
-  for (let i = 0; i < missing.length; i += 16) {
-    chunks.push(missing.slice(i, i + 16));
+  for (let i = 0; i < missing.length; i += 8) {
+    chunks.push(missing.slice(i, i + 8));
   }
 
   const fetchedBatches = await Promise.all(
@@ -381,9 +383,9 @@ async function lookupCreatorProfiles(handles: string[]): Promise<Map<string, Raw
               },
             ],
             tool_choice: "auto",
-            max_turns: 4,
+            max_turns: 2,
             temperature: 0.2,
-            max_output_tokens: 8000,
+            max_output_tokens: 4500,
             text: {
               format: {
                 type: "json_schema",
@@ -395,15 +397,15 @@ async function lookupCreatorProfiles(handles: string[]): Promise<Map<string, Raw
               {
                 role: "system",
                 content:
-                  "Look up each requested X handle using x_user_search in parallel and transcribe exact followers_count (plain integer), display name, bio, verified boolean, and exact https://pbs.twimg.com/profile_images/... avatar URL. NEVER invent or guess follower counts; set followers to null if the user was not found.",
+                  "Look up ALL requested X handles using x_user_search in parallel in your FIRST turn and transcribe exact followers_count (plain integer), display name, bio, verified boolean, and exact https://pbs.twimg.com/profile_images/... avatar URL. NEVER invent or guess follower counts; set followers to null if the user was not found.",
               },
               {
                 role: "user",
-                content: `Look up every one of these X accounts with x_user_search (count=1 each) and return their exact follower counts and profile info:\n${batch.map((h) => `@${h}`).join("\n")}`,
+                content: `Look up every one of these X accounts with x_user_search (count=1 each) in parallel and return their exact follower counts and profile info:\n${batch.map((h) => `@${h}`).join("\n")}`,
               },
             ],
           },
-          60_000,
+          45_000,
         );
         return res.profiles ?? [];
       } catch (err) {

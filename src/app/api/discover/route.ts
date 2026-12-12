@@ -142,20 +142,12 @@ export async function POST(request: Request) {
 
     const newPostIdSet = new Set(discovery.newlyStoredPostIds);
 
-    const seenIds = new Set(updatedSearch.posts.map((p) => p.x_post_id));
+    // Return strictly the semantic-verified, filter-verified, DB-sorted posts from updatedSearch
+    // so off-topic newly stored posts never bypass semantic relevance and results stay 100% consistent on reload.
     const mergedPosts = updatedSearch.posts.map((p) => ({
       ...p,
       is_new: newPostIdSet.has(p.x_post_id),
     }));
-
-    if (!creatorHandle) {
-      for (const fresh of discovery.qualifyingNewPosts) {
-        if (!seenIds.has(fresh.x_post_id)) {
-          seenIds.add(fresh.x_post_id);
-          mergedPosts.push({ ...fresh, is_new: true });
-        }
-      }
-    }
 
     // Keep merged results strictly ordered by the active sort option so low-outlier posts never jump to #1
     mergedPosts.sort((a, b) => {
