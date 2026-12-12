@@ -114,6 +114,7 @@ export function SearchWorkspace() {
   const [hasSearched, setHasSearched] = useState(Boolean(initialQuery.trim()));
   const [searchingDb, setSearchingDb] = useState(false);
   const [discovering, setDiscovering] = useState(false);
+  const [autoDiscovering, setAutoDiscovering] = useState(false);
   const [roundByQuery, setRoundByQuery] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const [discoveryBanner, setDiscoveryBanner] = useState<{
@@ -164,8 +165,80 @@ export function SearchWorkspace() {
     void loadUserLibrary();
   }, [loadUserLibrary]);
 
+  const runLiveDiscovery = useCallback(
+    async (opts: {
+      query: string;
+      creatorFlag: boolean;
+      filtersToUse: SearchFilters;
+      excludeIds: string[];
+      excludeHandles: string[];
+      autoTriggered: boolean;
+    }) => {
+      const trimmed = opts.query.trim();
+      if (!trimmed) return;
+      setDiscovering(true);
+      setAutoDiscovering(opts.autoTriggered);
+      setError(null);
+      setDiscoveryBanner(null);
+
+      const queryKey = `${trimmed.toLowerCase()}|${opts.creatorFlag}`;
+      const currentRound = opts.autoTriggered ? 0 : (roundByQuery[queryKey] ?? 0);
+
+      try {
+        const res = await fetch("/api/discover", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: trimmed,
+            forceCreator: opts.creatorFlag,
+            autoTriggered: opts.autoTriggered,
+            filters: opts.filtersToUse,
+            excludePostIds: opts.excludeIds,
+            excludeHandles: opts.excludeHandles,
+            roundIndex: currentRound,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Live X discovery failed");
+        }
+
+        setPosts(data.posts ?? []);
+        setExistingIds(data.existingTopicPostIds ?? opts.excludeIds);
+        if (typeof data.totalLibraryPosts === "number") {
+          setTotalLibraryPosts(data.totalLibraryPosts);
+        }
+        if (typeof data.unfilteredMatchCount === "number") {
+          setUnfilteredMatchCount(data.unfilteredMatchCount);
+        }
+        if (data.creatorProfile !== undefined) {
+          setCreatorProfile(data.creatorProfile ?? null);
+        }
+        if (data.filterDiagnostics !== undefined) {
+          setFilterDiagnostics(data.filterDiagnostics ?? null);
+        }
+        setRoundByQuery((prev) => ({ ...prev, [queryKey]: currentRound + 1 }));
+        if (data.discovery) {
+          setDiscoveryBanner(data.discovery);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not discover more outliers right now.");
+      } finally {
+        setDiscovering(false);
+        setAutoDiscovering(false);
+      }
+    },
+    [roundByQuery],
+  );
+
   const runDatabaseSearch = useCallback(
-    async (queryToRun: string, filtersToUse: SearchFilters, creatorFlag: boolean, updateUrl = true) => {
+    async (
+      queryToRun: string,
+      filtersToUse: SearchFilters,
+      creatorFlag: boolean,
+      updateUrl = true,
+      allowAutoDiscover = false,
+    ) => {
       const trimmed = queryToRun.trim();
       if (!trimmed) {
         setHasSearched(false);
@@ -202,21 +275,47 @@ export function SearchWorkspace() {
         if (!res.ok) {
           throw new Error(data.error || "Search failed");
         }
-        setPosts(data.posts ?? []);
-        setExistingIds(data.existingTopicPostIds ?? []);
+        const matchedPosts: OutlierPost[] = data.posts ?? [];
+        const dbExistingIds: string[] = data.existingTopicPostIds ?? [];
+        const unfilteredCount: number =
+          typeof data.unfilteredMatchCount === "number" ? data.unfilteredMatchCount : 0;
+        const alreadyDiscovered: boolean = data.alreadyDiscovered === true;
+
+        setPosts(matchedPosts);
+        setExistingIds(dbExistingIds);
         setTotalLibraryPosts(typeof data.totalLibraryPosts === "number" ? data.totalLibraryPosts : null);
-        setUnfilteredMatchCount(typeof data.unfilteredMatchCount === "number" ? data.unfilteredMatchCount : 0);
+        setUnfilteredMatchCount(unfilteredCount);
         setCreatorProfile(data.creatorProfile ?? null);
         setFilterDiagnostics(data.filterDiagnostics ?? null);
         setActiveMode(data.mode === "creator" ? "creator" : "topic");
         setActiveHandle(data.creatorHandle ?? null);
+
+        // First-time search: nobody has ever searched this term/creator before and DB has no results
+        // -> automatically fetch live from Grok once and save every discovered post into the shared library.
+        const shouldAutoDiscover =
+          allowAutoDiscover &&
+          !alreadyDiscovered &&
+          matchedPosts.length === 0 &&
+          unfilteredCount < 5;
+
+        setSearchingDb(false);
+
+        if (shouldAutoDiscover) {
+          await runLiveDiscovery({
+            query: trimmed,
+            creatorFlag,
+            filtersToUse,
+            excludeIds: dbExistingIds,
+            excludeHandles: [],
+            autoTriggered: true,
+          });
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not search the database.");
-      } finally {
         setSearchingDb(false);
       }
     },
-    [router],
+    [router, runLiveDiscovery],
   );
 
   const clearSearchToHome = useCallback(
@@ -254,6 +353,7 @@ export function SearchWorkspace() {
       return;
     }
     const creator = searchParams.get("creator") === "1";
+    const fromSaved = searchParams.get("fromSaved") === "1";
     const parsedFilters = filtersFromParams(searchParams);
     const key = `${q}|${creator}|${JSON.stringify(parsedFilters)}`;
     if (key !== lastAutoSearchedKey.current) {
@@ -261,7 +361,8 @@ export function SearchWorkspace() {
       setInputValue(q);
       setForceCreator(creator);
       setFilters(parsedFilters);
-      void runDatabaseSearch(q, parsedFilters, creator, false);
+      // Saved Searches must NEVER auto-trigger paid Grok discovery (database-only on open).
+      void runDatabaseSearch(q, parsedFilters, creator, false, !fromSaved);
     }
   }, [searchParams, runDatabaseSearch, clearSearchToHome]);
 
@@ -277,7 +378,7 @@ export function SearchWorkspace() {
     setForceCreator(useCreator);
     const nextKey = `${trimmed}|${useCreator}|${JSON.stringify(filters)}`;
     lastAutoSearchedKey.current = nextKey;
-    void runDatabaseSearch(trimmed, filters, useCreator, true);
+    void runDatabaseSearch(trimmed, filters, useCreator, true, true);
   }
 
   function handleExampleClick(query: string) {
@@ -285,7 +386,7 @@ export function SearchWorkspace() {
     setForceCreator(false);
     const nextKey = `${query}|false|${JSON.stringify(filters)}`;
     lastAutoSearchedKey.current = nextKey;
-    void runDatabaseSearch(query, filters, false, true);
+    void runDatabaseSearch(query, filters, false, true, true);
   }
 
   function handleSearchCreator(handle: string) {
@@ -294,7 +395,7 @@ export function SearchWorkspace() {
     setForceCreator(true);
     const nextKey = `${clean}|true|${JSON.stringify(filters)}`;
     lastAutoSearchedKey.current = nextKey;
-    void runDatabaseSearch(clean, filters, true, true);
+    void runDatabaseSearch(clean, filters, true, true, true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -304,7 +405,8 @@ export function SearchWorkspace() {
     if (activeQuery.trim()) {
       const nextKey = `${activeQuery}|${forceCreator}|${JSON.stringify(next)}`;
       lastAutoSearchedKey.current = nextKey;
-      void runDatabaseSearch(activeQuery, next, forceCreator, true);
+      // Filter tweaks always query the database only — never trigger paid Grok discovery.
+      void runDatabaseSearch(activeQuery, next, forceCreator, true, false);
     }
   }
 
@@ -313,60 +415,20 @@ export function SearchWorkspace() {
     if (activeQuery.trim()) {
       const nextKey = `${activeQuery}|${forceCreator}|${JSON.stringify(DEFAULT_FILTERS)}`;
       lastAutoSearchedKey.current = nextKey;
-      void runDatabaseSearch(activeQuery, DEFAULT_FILTERS, forceCreator, true);
+      void runDatabaseSearch(activeQuery, DEFAULT_FILTERS, forceCreator, true, false);
     }
   }
 
   async function handleFindMoreOutliers() {
     if (!activeQuery.trim() || discovering) return;
-    setDiscovering(true);
-    setError(null);
-    setDiscoveryBanner(null);
-
-    const queryKey = `${activeQuery.trim().toLowerCase()}|${forceCreator}`;
-    const currentRound = roundByQuery[queryKey] ?? 0;
-
-    try {
-      const res = await fetch("/api/discover", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: activeQuery.trim(),
-          forceCreator,
-          filters,
-          excludePostIds: existingIds,
-          excludeHandles: Array.from(new Set(posts.map((p) => p.author_handle))),
-          roundIndex: currentRound,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Live X discovery failed");
-      }
-
-      setPosts(data.posts ?? []);
-      setExistingIds(data.existingTopicPostIds ?? existingIds);
-      if (typeof data.totalLibraryPosts === "number") {
-        setTotalLibraryPosts(data.totalLibraryPosts);
-      }
-      if (typeof data.unfilteredMatchCount === "number") {
-        setUnfilteredMatchCount(data.unfilteredMatchCount);
-      }
-      if (data.creatorProfile !== undefined) {
-        setCreatorProfile(data.creatorProfile ?? null);
-      }
-      if (data.filterDiagnostics !== undefined) {
-        setFilterDiagnostics(data.filterDiagnostics ?? null);
-      }
-      setRoundByQuery((prev) => ({ ...prev, [queryKey]: currentRound + 1 }));
-      if (data.discovery) {
-        setDiscoveryBanner(data.discovery);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not discover more outliers right now.");
-    } finally {
-      setDiscovering(false);
-    }
+    await runLiveDiscovery({
+      query: activeQuery.trim(),
+      creatorFlag: forceCreator,
+      filtersToUse: filters,
+      excludeIds: existingIds,
+      excludeHandles: Array.from(new Set(posts.map((p) => p.author_handle))),
+      autoTriggered: false,
+    });
   }
 
   async function handleSaveSearch() {
@@ -899,9 +961,25 @@ export function SearchWorkspace() {
         <div className="mt-5 flex items-center gap-3 rounded-xl border border-[#E9D5FF] bg-[#F3E8FF]/70 px-4 py-3.5 text-sm text-[#6E0DB1]">
           <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
           <div>
-            <span className="font-semibold">Searching X for new outliers...</span> Checking fresh
-            posts, excluding already-discovered posts, and verifying exact creator follower counts
-            (usually 15–35 seconds).
+            {autoDiscovering ? (
+              <>
+                <span className="font-semibold">
+                  First time searching{" "}
+                  {activeMode === "creator" && activeHandle
+                    ? `@${activeHandle}`
+                    : `"${activeQuery}"`}{" "}
+                  — searching X live now...
+                </span>{" "}
+                Pulling real posts, verifying creator follower counts, and saving everything to the
+                shared library so future searches are instant (usually 15–35 seconds).
+              </>
+            ) : (
+              <>
+                <span className="font-semibold">Searching X for new outliers...</span> Checking
+                fresh posts, excluding already-discovered posts, and verifying exact creator
+                follower counts (usually 15–35 seconds).
+              </>
+            )}
           </div>
         </div>
       )}
@@ -957,7 +1035,7 @@ export function SearchWorkspace() {
       )}
 
       {/* Loading Skeleton */}
-      {searchingDb ? (
+      {searchingDb || (discovering && posts.length === 0) ? (
         <div className="mt-6 grid gap-5 md:grid-cols-2">
           {[1, 2, 3, 4].map((n) => (
             <div

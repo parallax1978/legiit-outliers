@@ -42,6 +42,7 @@ function buildReopenUrl(item: SavedSearch): string {
   sp.set("bmGtLikes", f.requireBookmarksGtLikes ? "1" : "0");
   sp.set("maxAgeDays", f.maxAgeDays === null ? "any" : String(f.maxAgeDays));
   sp.set("sortBy", f.sortBy);
+  sp.set("fromSaved", "1");
   return `/search?${sp.toString()}`;
 }
 

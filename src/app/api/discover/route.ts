@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { discoverOutliersWithGrok } from "@/lib/grok";
-import { searchDatabaseOutliers } from "@/lib/search";
+import { claimFirstDiscovery, recordDiscoveryRun, searchDatabaseOutliers } from "@/lib/search";
 import { createClient } from "@/lib/supabase/server";
 import { DEFAULT_FILTERS, parseSearchIntent, type SearchFilters } from "@/lib/types";
 
@@ -21,6 +21,7 @@ const FiltersSchema = z
 const DiscoverBodySchema = z.object({
   query: z.string().trim().min(1).max(200),
   forceCreator: z.boolean().optional(),
+  autoTriggered: z.boolean().optional(),
   filters: FiltersSchema,
   excludePostIds: z.array(z.string().max(30)).max(120).optional(),
   excludeHandles: z.array(z.string().max(40)).max(40).optional(),
@@ -69,6 +70,27 @@ export async function POST(request: Request) {
     : intent.creatorHandle;
 
   try {
+    // Server-side guard for automatic first-time search discovery:
+    // Claim the query_key atomically so simultaneous requests or repeat searches NEVER double-bill Grok.
+    if (parsed.data.autoTriggered) {
+      const claim = await claimFirstDiscovery(trimmed, creatorHandle);
+      if (claim.alreadyExisted) {
+        const existingSearch = await searchDatabaseOutliers({
+          query: trimmed,
+          forceCreator: parsed.data.forceCreator === true,
+          filters,
+        });
+        return NextResponse.json({
+          ...existingSearch,
+          alreadyDiscovered: true,
+          skippedAutoDiscovery: true,
+          discovery: null,
+        });
+      }
+    } else {
+      await recordDiscoveryRun(trimmed, creatorHandle);
+    }
+
     // 1. Gather existing database IDs for this topic/creator to merge with client-provided exclusions
     const preSearch = await searchDatabaseOutliers({
       query: trimmed,
@@ -86,7 +108,7 @@ export async function POST(request: Request) {
       ]),
     );
 
-    // 2. Run explicit live Grok native X Search discovery
+    // 2. Run live Grok native X Search discovery
     const discovery = await discoverOutliersWithGrok({
       query: creatorHandle ? `@${creatorHandle}` : trimmed,
       creatorHandle,
@@ -105,8 +127,6 @@ export async function POST(request: Request) {
 
     const newPostIdSet = new Set(discovery.qualifyingNewPosts.map((p) => p.x_post_id));
 
-    // Also include any qualifying new post from this exact discovery run that passed strict filters
-    // (in case a niche phrasing had borderline embedding similarity right below threshold)
     const seenIds = new Set(updatedSearch.posts.map((p) => p.x_post_id));
     const mergedPosts = updatedSearch.posts.map((p) => ({
       ...p,
@@ -129,6 +149,7 @@ export async function POST(request: Request) {
       creatorProfile: updatedSearch.creatorProfile,
       unfilteredMatchCount: updatedSearch.unfilteredMatchCount,
       filterDiagnostics: updatedSearch.filterDiagnostics,
+      alreadyDiscovered: true,
       totalLibraryPosts: updatedSearch.totalLibraryPosts,
       existingTopicPostIds: Array.from(
         new Set([

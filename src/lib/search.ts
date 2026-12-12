@@ -32,8 +32,97 @@ export interface DatabaseSearchResult {
   creatorProfile: CreatorProfileSummary | null;
   unfilteredMatchCount: number;
   filterDiagnostics: FilterDiagnostics | null;
+  alreadyDiscovered: boolean;
+  previousDiscoveryCount: number;
   totalLibraryPosts: number;
   existingTopicPostIds: string[];
+}
+
+export function normalizeSearchKey(query: string, creatorHandle: string | null): string {
+  if (creatorHandle) {
+    return `creator:${creatorHandle.trim().replace(/^@+/, "").toLowerCase()}`;
+  }
+  const normalized = query.trim().toLowerCase().replace(/\s+/g, " ");
+  return `topic:${normalized}`;
+}
+
+export async function claimFirstDiscovery(
+  query: string,
+  creatorHandle: string | null,
+): Promise<{ alreadyExisted: boolean; discoveryCount: number }> {
+  const admin = createAdminClient();
+  const queryKey = normalizeSearchKey(query, creatorHandle);
+  const mode = creatorHandle ? "creator" : "topic";
+  const queryText = creatorHandle ? `@${creatorHandle.toLowerCase()}` : query.trim();
+
+  const { data: existing } = await admin
+    .from("outliers_search_history")
+    .select("query_key, discovery_count")
+    .eq("query_key", queryKey)
+    .maybeSingle();
+
+  if (existing) {
+    return { alreadyExisted: true, discoveryCount: existing.discovery_count ?? 1 };
+  }
+
+  const nowIso = new Date().toISOString();
+  const { error } = await admin.from("outliers_search_history").insert({
+    query_key: queryKey,
+    mode,
+    query_text: queryText,
+    discovery_count: 1,
+    first_searched_at: nowIso,
+    last_discovered_at: nowIso,
+  });
+
+  if (error) {
+    // 23505 means a concurrent request just claimed this exact first-time search
+    if (error.code === "23505") {
+      return { alreadyExisted: true, discoveryCount: 1 };
+    }
+    console.error("Failed to record first search history:", error);
+  }
+
+  return { alreadyExisted: false, discoveryCount: 1 };
+}
+
+export async function recordDiscoveryRun(
+  query: string,
+  creatorHandle: string | null,
+): Promise<void> {
+  const admin = createAdminClient();
+  const queryKey = normalizeSearchKey(query, creatorHandle);
+  const mode = creatorHandle ? "creator" : "topic";
+  const queryText = creatorHandle ? `@${creatorHandle.toLowerCase()}` : query.trim();
+  const nowIso = new Date().toISOString();
+
+  const { data: existing } = await admin
+    .from("outliers_search_history")
+    .select("discovery_count")
+    .eq("query_key", queryKey)
+    .maybeSingle();
+
+  if (existing) {
+    await admin
+      .from("outliers_search_history")
+      .update({
+        discovery_count: (existing.discovery_count ?? 1) + 1,
+        last_discovered_at: nowIso,
+      })
+      .eq("query_key", queryKey);
+  } else {
+    await admin.from("outliers_search_history").upsert(
+      {
+        query_key: queryKey,
+        mode,
+        query_text: queryText,
+        discovery_count: 1,
+        first_searched_at: nowIso,
+        last_discovered_at: nowIso,
+      },
+      { onConflict: "query_key" },
+    );
+  }
 }
 
 type StoredMetricRow = {
@@ -188,22 +277,35 @@ export async function searchDatabaseOutliers(params: {
     queryEmbeddingVector = toPgVector(vec);
   }
 
-  const [{ data: rpcRows, error: rpcError }, { count: totalLibraryPosts }] = await Promise.all([
-    admin.rpc("search_outliers_posts", {
-      p_query_embedding: queryEmbeddingVector,
-      p_query_text: mode === "topic" ? trimmed : null,
-      p_creator_handle: creatorHandle,
-      p_max_followers: filters.maxFollowers,
-      p_min_views: filters.minViews,
-      p_min_ratio: filters.minRatio,
-      p_require_bookmarks_gt_likes: filters.requireBookmarksGtLikes,
-      p_max_age_days: filters.maxAgeDays,
-      p_min_similarity: SEMANTIC_SIMILARITY_THRESHOLD,
-      p_sort_by: filters.sortBy,
-      p_limit: limit,
-    }),
-    admin.from("outliers_posts").select("id", { count: "exact", head: true }),
-  ]);
+  const queryKey = trimmed.length > 0 ? normalizeSearchKey(trimmed, creatorHandle) : null;
+
+  const [{ data: rpcRows, error: rpcError }, { count: totalLibraryPosts }, historyRes] =
+    await Promise.all([
+      admin.rpc("search_outliers_posts", {
+        p_query_embedding: queryEmbeddingVector,
+        p_query_text: mode === "topic" ? trimmed : null,
+        p_creator_handle: creatorHandle,
+        p_max_followers: filters.maxFollowers,
+        p_min_views: filters.minViews,
+        p_min_ratio: filters.minRatio,
+        p_require_bookmarks_gt_likes: filters.requireBookmarksGtLikes,
+        p_max_age_days: filters.maxAgeDays,
+        p_min_similarity: SEMANTIC_SIMILARITY_THRESHOLD,
+        p_sort_by: filters.sortBy,
+        p_limit: limit,
+      }),
+      admin.from("outliers_posts").select("id", { count: "exact", head: true }),
+      queryKey
+        ? admin
+            .from("outliers_search_history")
+            .select("discovery_count")
+            .eq("query_key", queryKey)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+
+  const previousDiscoveryCount = historyRes.data?.discovery_count ?? 0;
+  const alreadyDiscovered = previousDiscoveryCount > 0;
 
   if (rpcError) {
     throw new Error(`Database search failed: ${rpcError.message}`);
@@ -298,6 +400,8 @@ export async function searchDatabaseOutliers(params: {
     creatorProfile,
     unfilteredMatchCount,
     filterDiagnostics,
+    alreadyDiscovered,
+    previousDiscoveryCount,
     totalLibraryPosts: totalLibraryPosts ?? 0,
     existingTopicPostIds,
   };
