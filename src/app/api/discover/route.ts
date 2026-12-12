@@ -136,9 +136,40 @@ export async function POST(request: Request) {
     for (const fresh of discovery.qualifyingNewPosts) {
       if (!seenIds.has(fresh.x_post_id)) {
         seenIds.add(fresh.x_post_id);
-        mergedPosts.unshift({ ...fresh, is_new: true });
+        mergedPosts.push({ ...fresh, is_new: true });
       }
     }
+
+    // Keep merged results strictly ordered by the active sort option so low-ratio posts never jump to #1
+    mergedPosts.sort((a, b) => {
+      const ratioA = a.views_to_followers_ratio ?? -1;
+      const ratioB = b.views_to_followers_ratio ?? -1;
+      const viewsA = a.views ?? -1;
+      const viewsB = b.views ?? -1;
+      const bmA = a.bookmarks ?? -1;
+      const bmB = b.bookmarks ?? -1;
+      const folA = a.author_followers ?? Number.MAX_SAFE_INTEGER;
+      const folB = b.author_followers ?? Number.MAX_SAFE_INTEGER;
+
+      switch (filters.sortBy) {
+        case "ratio":
+          return ratioB - ratioA || viewsB - viewsA;
+        case "views":
+          return viewsB - viewsA || ratioB - ratioA;
+        case "bookmarks":
+          return bmB - bmA || ratioB - ratioA;
+        case "newest":
+          return Date.parse(b.posted_at) - Date.parse(a.posted_at);
+        case "followers_asc":
+          return folA - folB || ratioB - ratioA;
+        case "best":
+        default: {
+          const under5kA = a.author_followers !== null && a.author_followers < 5000 ? 1 : 0;
+          const under5kB = b.author_followers !== null && b.author_followers < 5000 ? 1 : 0;
+          return under5kB - under5kA || ratioB - ratioA || bmB - bmA || viewsB - viewsA;
+        }
+      }
+    });
 
     const qualifyingNewInResults = mergedPosts.filter((p) => p.is_new).length;
 

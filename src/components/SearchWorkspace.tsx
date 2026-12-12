@@ -325,6 +325,8 @@ export function SearchWorkspace() {
       setInputValue("");
       setActiveQuery("");
       setForceCreator(false);
+      setFilters(DEFAULT_FILTERS);
+      setFiltersOpen(false);
       setPosts([]);
       setExistingIds([]);
       setUnfilteredMatchCount(0);
@@ -898,14 +900,27 @@ export function SearchWorkspace() {
             )}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {filterChips.map((chip) => (
-              <span
-                key={chip}
-                className="rounded-full bg-[#F1F1F6] px-2 py-0.5 text-[11px] font-medium text-[#64748B]"
-              >
-                {chip}
+            {filterChips.length > 0 ? (
+              filterChips.map((chip) => (
+                <span
+                  key={chip}
+                  className="rounded-full bg-[#F1F1F6] px-2 py-0.5 text-[11px] font-medium text-[#64748B]"
+                >
+                  {chip}
+                </span>
+              ))
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-semibold text-[#B45309]">
+                All outlier filters off
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="underline hover:text-[#92400E] cursor-pointer"
+                >
+                  Restore defaults
+                </button>
               </span>
-            ))}
+            )}
             {totalLibraryPosts !== null && (
               <span className="inline-flex items-center gap-1 pl-1 text-[11px] text-[#94A3B8]">
                 <Database className="h-3 w-3" />
