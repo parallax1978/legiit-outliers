@@ -10,6 +10,10 @@ function safeRedirectPath(raw: string | null): string {
   return "/search";
 }
 
+export async function HEAD() {
+  return new NextResponse(null, { status: 200 });
+}
+
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = request.nextUrl;
   const code = searchParams.get("code");

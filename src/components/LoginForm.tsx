@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { CheckCircle2, Loader2, Mail } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
 
 interface LoginFormProps {
   initialEmail?: string;
@@ -32,22 +31,18 @@ export function LoginForm({ initialEmail = "", nextPath = "/search", initialErro
     setError(null);
 
     try {
-      const supabase = createClient();
-      const callbackUrl = new URL("/auth/callback", window.location.origin);
-      if (nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")) {
-        callbackUrl.searchParams.set("next", nextPath);
-      }
-
-      const { error: otpError } = await supabase.auth.signInWithOtp({
-        email: cleaned,
-        options: {
-          emailRedirectTo: callbackUrl.toString(),
-          shouldCreateUser: true,
-        },
+      const res = await fetch("/api/auth/magic-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: cleaned,
+          next: nextPath,
+        }),
       });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
 
-      if (otpError) {
-        setError(otpError.message);
+      if (!res.ok) {
+        setError(data.error || "Could not send sign-in link.");
       } else {
         setSentTo(cleaned);
       }
