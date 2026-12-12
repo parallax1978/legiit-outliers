@@ -371,6 +371,7 @@ export function SearchWorkspace() {
   const clearSearchToHome = useCallback(
     (updateUrl = true) => {
       lastAutoSearchedKey.current = "";
+      prevUrlQueryRef.current = "";
       setHasSearched(false);
       setInputValue("");
       setActiveQuery("");
@@ -394,6 +395,13 @@ export function SearchWorkspace() {
     },
     [router],
   );
+
+  // Instant reset when clicking the header logo or Search nav link while already on /search
+  useEffect(() => {
+    const onReset = () => clearSearchToHome(true);
+    window.addEventListener("outliers:reset-search", onReset);
+    return () => window.removeEventListener("outliers:reset-search", onReset);
+  }, [clearSearchToHome]);
 
   // Sync with URL query parameters (e.g. clicking a Saved Search, logo, Search nav link, or Back)
   useEffect(() => {
