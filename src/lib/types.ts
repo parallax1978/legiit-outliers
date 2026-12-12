@@ -15,7 +15,7 @@ export const DEFAULT_FILTERS: SearchFilters = {
   minRatio: 20,
   requireBookmarksGtLikes: true,
   maxAgeDays: 90,
-  sortBy: "best",
+  sortBy: "ratio",
 };
 
 export interface OutlierPost {

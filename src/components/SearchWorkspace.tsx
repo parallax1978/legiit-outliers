@@ -941,8 +941,8 @@ export function SearchWorkspace() {
               onChange={(e) => applyFilterChange({ sortBy: e.target.value as SortOption })}
               className="h-9 rounded-full border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
             >
-              <option value="best">Best Match (Under 5K First)</option>
-              <option value="ratio">Highest Ratio</option>
+              <option value="ratio">Biggest Outliers (Highest Ratio)</option>
+              <option value="best">Under 5K Creators First</option>
               <option value="views">Most Views</option>
               <option value="bookmarks">Most Bookmarks</option>
               <option value="newest">Newest</option>
