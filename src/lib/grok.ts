@@ -219,16 +219,16 @@ function buildTopicDiscoveryPrompt(
     : "Look for high-engagement breakout posts with strong views and saves.";
 
   const angleStrategies = [
-    `Round 1 focus: Run 4 parallel X searches (count=10 each) mixing:
-  1. Bookmark-magnet keyword search for "${query}" and closely related sub-topics with (guide OR checklist OR workflow OR framework OR playbook OR "case study") min_faves:40 -is:retweet -is:reply
-  2. Tactical breakdown keyword search for "${query}" sub-topics with ("here's how" OR "step by step" OR "template" OR "blueprint" OR "exact process" OR "free") min_faves:30 -is:retweet -is:reply
-  3. Higher-reach breakout search for "${query}" with min_faves:120 -is:retweet -is:reply
-  4. x_semantic_search for viral high-bookmark ${query} breakdowns, tutorials, and real results from small independent creators`,
+    `Round 1 focus (SMALL-CREATOR BREAKOUTS — avoid giant 50K+ accounts!): Run 4 parallel X searches (count=10 each) mixing:
+  1. Bookmark-magnet keyword search for "${query}" and closely related sub-topics with (guide OR checklist OR workflow OR framework OR "cheat sheet" OR "case study") min_faves:25 -is:retweet -is:reply
+  2. Tactical breakdown / results search for "${query}" sub-topics with ("here's how" OR "step by step" OR "template" OR "exact process" OR "went from" OR "steal") min_faves:25 -is:retweet -is:reply
+  3. Mid-tier viral reach search for "${query}" with ("bookmark" OR "playbook" OR "free" OR "prompt" OR "system" OR "tested") min_faves:60 -is:retweet -is:reply
+  4. x_semantic_search for lesser-known independent creators (<10K followers) sharing viral high-bookmark ${query} guides, breakdowns, tools, or case studies`,
     `Round 2 focus (FRESH DISCOVERY — explore DIFFERENT sub-topics, niches, and smaller creators than obvious top results!): Run 4 parallel X searches (count=10 each):
-  1. Niche sub-topic / tactical angle search related to "${query}" with ("thread" OR "bookmark" OR "saved" OR "steal" OR "cheat sheet" OR "system") min_faves:25 -is:retweet -is:reply
-  2. Results / proof / teardown angle for "${query}" with ("went from" OR "in 30 days" OR "months" OR "tested" OR "analyzed" OR "mistakes") min_faves:35 -is:retweet -is:reply
-  3. Recent momentum search (sort Latest) for "${query}" min_faves:30 -is:retweet -is:reply
-  4. x_semantic_search for lesser-known independent creators sharing viral ${query} lessons, screenshots, tools, or workflows with massive bookmarks`,
+  1. Niche sub-topic / tactical angle search related to "${query}" with ("thread" OR "saved" OR "blueprint" OR "mistake" OR "roadmap" OR "SOP") min_faves:20 -is:retweet -is:reply
+  2. Results / proof / teardown angle for "${query}" with ("in 30 days" OR "months" OR "analyzed" OR "spent" OR "built" OR "ranked") min_faves:30 -is:retweet -is:reply
+  3. Recent momentum search (sort Latest) for "${query}" min_faves:25 -is:retweet -is:reply
+  4. x_semantic_search for small independent X accounts posting breakout ${query} lessons, screenshots, or workflows with massive bookmarks`,
     `Round 3+ focus (DEEP FRESH DISCOVERY — dig into earlier weeks of the window and adjacent terminology for "${query}"): Run 4 parallel X searches (count=10 each):
   1. Contrarian / myth-busting / lessons-learned angle for "${query}" with ("nobody talks about" OR "unpopular" OR "stopped doing" OR "changed everything" OR "secret") min_faves:25 -is:retweet -is:reply
   2. Tools / prompts / resources / SOPs angle for "${query}" with ("prompt" OR "tool" OR "stack" OR "SOP" OR "script" OR "sheet") min_faves:25 -is:retweet -is:reply
