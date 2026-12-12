@@ -1,10 +1,15 @@
 /**
  * Generates 384-dimensional normalized gte-small semantic embeddings via our secured
- * Supabase Edge Function (`outliers-embed`). Runs in small parallel chunks (<= 4 texts per request)
- * to stay well within Edge Function CPU limits with zero third-party embedding API spend.
+ * Supabase Edge Function (`outliers-embed`).
+ *
+ * Uses small chunks (2 texts, <= 700 chars each, ~400ms total — well under the 2s Edge CPU cap)
+ * with bounded concurrency and per-item retry fallback so one slow request can never drop
+ * embeddings for an entire batch of newly discovered posts.
  */
 
-const CHUNK_SIZE = 4;
+const CHUNK_SIZE = 2;
+const MAX_CONCURRENCY = 3;
+const MAX_CHARS = 700;
 
 async function embedChunk(inputs: string[]): Promise<number[][]> {
   const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -35,19 +40,53 @@ async function embedChunk(inputs: string[]): Promise<number[][]> {
   return data.embeddings;
 }
 
-export async function embedTexts(texts: string[]): Promise<number[][]> {
-  if (texts.length === 0) return [];
-  const cleaned = texts.map((t) => t.trim().slice(0, 1800) || " ");
-  const chunks: string[][] = [];
-  for (let i = 0; i < cleaned.length; i += CHUNK_SIZE) {
-    chunks.push(cleaned.slice(i, i + CHUNK_SIZE));
+async function embedPairWithFallback(inputs: string[]): Promise<Array<number[] | null>> {
+  try {
+    return await embedChunk(inputs);
+  } catch (err) {
+    console.warn("Embedding chunk failed, retrying per item:", err instanceof Error ? err.message : err);
+    const out: Array<number[] | null> = [];
+    for (const item of inputs) {
+      try {
+        const [vec] = await embedChunk([item.slice(0, 400) || " "]);
+        out.push(vec);
+      } catch (singleErr) {
+        console.error("Single-item embedding failed:", singleErr instanceof Error ? singleErr.message : singleErr);
+        out.push(null);
+      }
+    }
+    return out;
   }
-  const results = await Promise.all(chunks.map((chunk) => embedChunk(chunk)));
-  return results.flat();
+}
+
+export async function embedTexts(texts: string[]): Promise<Array<number[] | null>> {
+  if (texts.length === 0) return [];
+  const cleaned = texts.map((t) => t.trim().slice(0, MAX_CHARS) || " ");
+
+  const chunks: Array<{ start: number; items: string[] }> = [];
+  for (let i = 0; i < cleaned.length; i += CHUNK_SIZE) {
+    chunks.push({ start: i, items: cleaned.slice(i, i + CHUNK_SIZE) });
+  }
+
+  const results: Array<number[] | null> = new Array(cleaned.length).fill(null);
+
+  for (let i = 0; i < chunks.length; i += MAX_CONCURRENCY) {
+    const window = chunks.slice(i, i + MAX_CONCURRENCY);
+    const windowResults = await Promise.all(window.map((c) => embedPairWithFallback(c.items)));
+    for (let j = 0; j < window.length; j++) {
+      const { start } = window[j];
+      const vecs = windowResults[j];
+      for (let k = 0; k < vecs.length; k++) {
+        results[start + k] = vecs[k];
+      }
+    }
+  }
+
+  return results;
 }
 
 export async function embedQuery(query: string): Promise<number[]> {
-  const [vec] = await embedTexts([query]);
+  const [vec] = await embedChunk([query.trim().slice(0, MAX_CHARS) || " "]);
   return vec;
 }
 

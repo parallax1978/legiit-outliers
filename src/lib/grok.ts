@@ -587,7 +587,7 @@ function snowflakeToIso(postId: string): string | null {
   const existingCandidates = validCandidates.filter((c) => existingIdSet.has(c.x_post_id));
 
   // Generate 384-dim semantic embeddings for all new candidates via outliers-embed Edge Function
-  let newEmbeddings: number[][] = [];
+  let newEmbeddings: Array<number[] | null> = [];
   if (newCandidates.length > 0) {
     try {
       newEmbeddings = await embedTexts(newCandidates.map((c) => c.post_text || `@${c.author_handle}`));
