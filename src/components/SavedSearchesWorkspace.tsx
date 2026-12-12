@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, Clock, Search, Trash2 } from "lucide-react";
 import {
-  DEFAULT_FILTERS,
+  defaultsForMode,
   describeFiltersSummary,
   formatPostDate,
   parseSearchIntent,
@@ -12,33 +12,46 @@ import {
   type SearchFilters,
 } from "@/lib/types";
 
-function buildReopenUrl(item: SavedSearch): string {
+function normalizeSavedFilters(item: SavedSearch): { filters: SearchFilters; isCreator: boolean } {
+  const isCreator = parseSearchIntent(item.query).mode === "creator";
+  const base = defaultsForMode(isCreator);
   const f: SearchFilters = {
     maxFollowers:
-      item.filters?.maxFollowers === undefined
-        ? DEFAULT_FILTERS.maxFollowers
-        : item.filters.maxFollowers,
-    minViews:
-      item.filters?.minViews === undefined ? DEFAULT_FILTERS.minViews : item.filters.minViews,
-    minRatio:
-      item.filters?.minRatio === undefined ? DEFAULT_FILTERS.minRatio : item.filters.minRatio,
+      item.filters?.maxFollowers === undefined ? base.maxFollowers : item.filters.maxFollowers,
+    minViews: item.filters?.minViews === undefined ? base.minViews : item.filters.minViews,
+    minRatio: item.filters?.minRatio === undefined ? base.minRatio : item.filters.minRatio,
+    minCreatorMultiple:
+      item.filters?.minCreatorMultiple === undefined
+        ? base.minCreatorMultiple
+        : item.filters.minCreatorMultiple,
+    baselinePosts: item.filters?.baselinePosts ?? base.baselinePosts,
     requireBookmarksGtLikes:
       item.filters?.requireBookmarksGtLikes === undefined
-        ? DEFAULT_FILTERS.requireBookmarksGtLikes
+        ? base.requireBookmarksGtLikes
         : item.filters.requireBookmarksGtLikes,
     maxAgeDays:
-      item.filters?.maxAgeDays === undefined
-        ? DEFAULT_FILTERS.maxAgeDays
-        : item.filters.maxAgeDays,
-    sortBy: item.filters?.sortBy ?? DEFAULT_FILTERS.sortBy,
+      item.filters?.maxAgeDays === undefined ? base.maxAgeDays : item.filters.maxAgeDays,
+    sortBy: item.filters?.sortBy ?? base.sortBy,
   };
+  return { filters: f, isCreator };
+}
+
+function buildReopenUrl(item: SavedSearch): string {
+  const { filters: f, isCreator } = normalizeSavedFilters(item);
 
   const sp = new URLSearchParams();
   sp.set("q", item.query);
-  if (parseSearchIntent(item.query).mode === "creator") sp.set("creator", "1");
+  if (isCreator) sp.set("creator", "1");
   sp.set("maxFollowers", f.maxFollowers === null ? "any" : String(f.maxFollowers));
   sp.set("minViews", f.minViews === null ? "any" : String(f.minViews));
   sp.set("minRatio", f.minRatio === null ? "any" : String(f.minRatio));
+  if (isCreator) {
+    sp.set(
+      "minMultiple",
+      f.minCreatorMultiple === null ? "any" : String(f.minCreatorMultiple),
+    );
+    sp.set("baseline", String(f.baselinePosts));
+  }
   sp.set("bmGtLikes", f.requireBookmarksGtLikes ? "1" : "0");
   sp.set("maxAgeDays", f.maxAgeDays === null ? "any" : String(f.maxAgeDays));
   sp.set("sortBy", f.sortBy);
@@ -139,11 +152,8 @@ export function SavedSearchesWorkspace() {
       ) : (
         <div className="mt-6 space-y-3">
           {searches.map((item) => {
-            const normalizedFilters: SearchFilters = {
-              ...DEFAULT_FILTERS,
-              ...(item.filters ?? {}),
-            };
-            const chips = describeFiltersSummary(normalizedFilters);
+            const { filters: normalizedFilters, isCreator } = normalizeSavedFilters(item);
+            const chips = describeFiltersSummary(normalizedFilters, isCreator);
             return (
               <div
                 key={item.id}

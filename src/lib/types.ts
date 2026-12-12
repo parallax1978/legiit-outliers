@@ -1,11 +1,20 @@
-export type SortOption = "best" | "ratio" | "views" | "bookmarks" | "newest" | "followers_asc";
+export type SortOption =
+  | "ratio"
+  | "multiple"
+  | "best"
+  | "views"
+  | "bookmarks"
+  | "newest"
+  | "followers_asc";
 
 export interface SearchFilters {
-  maxFollowers: number | null; // default 10000 (strictly < maxFollowers)
-  minViews: number | null; // default 10000 (strictly > minViews)
-  minRatio: number | null; // default 20 (strictly > minRatio)
-  requireBookmarksGtLikes: boolean; // default true
-  maxAgeDays: number | null; // default 90
+  maxFollowers: number | null; // Topic default: 10000 (< 10000); Creator default: null (no restriction)
+  minViews: number | null; // Topic default: 10000 (> 10000); Creator default: null (driven by median multiple)
+  minRatio: number | null; // Topic default: 20 (> 20:1); Creator default: null
+  minCreatorMultiple: number | null; // Creator default: 3 (>= 3x creator's median views)
+  baselinePosts: number; // Creator baseline window: default 50 (last 50 posts)
+  requireBookmarksGtLikes: boolean; // Topic default: true; Creator default: false
+  maxAgeDays: number | null; // Default: 90 (last 90 days)
   sortBy: SortOption;
 }
 
@@ -13,10 +22,27 @@ export const DEFAULT_FILTERS: SearchFilters = {
   maxFollowers: 10000,
   minViews: 10000,
   minRatio: 20,
+  minCreatorMultiple: null,
+  baselinePosts: 50,
   requireBookmarksGtLikes: true,
   maxAgeDays: 90,
   sortBy: "ratio",
 };
+
+export const DEFAULT_CREATOR_FILTERS: SearchFilters = {
+  maxFollowers: null,
+  minViews: null,
+  minRatio: null,
+  minCreatorMultiple: 3,
+  baselinePosts: 50,
+  requireBookmarksGtLikes: false,
+  maxAgeDays: 90,
+  sortBy: "multiple",
+};
+
+export function defaultsForMode(isCreator: boolean): SearchFilters {
+  return isCreator ? DEFAULT_CREATOR_FILTERS : DEFAULT_FILTERS;
+}
 
 export interface OutlierPost {
   id: string;
@@ -37,6 +63,9 @@ export interface OutlierPost {
   views_to_followers_ratio: number | null;
   discovered_at: string;
   similarity?: number | null;
+  creator_median_views?: number | null;
+  creator_baseline_count?: number | null;
+  outlier_multiple?: number | null;
   is_new?: boolean;
 }
 
@@ -131,7 +160,6 @@ export function sanitizeMediaUrls(urls: unknown): string[] {
     if (!trimmed.startsWith("https://")) continue;
     try {
       const parsed = new URL(trimmed);
-      // Keep direct image/thumbnail URLs from X's media CDN; skip raw mp4 streams that expire/404 as <img>
       const isTwimgImage =
         parsed.hostname === "pbs.twimg.com" &&
         (parsed.pathname.startsWith("/media/") ||
@@ -164,7 +192,7 @@ export function sanitizeAvatarUrl(url: string | null | undefined): string | null
   return null;
 }
 
-export function matchesFilters(post: OutlierPost, filters: SearchFilters): boolean {
+export function matchesFilters(post: OutlierPost, filters: SearchFilters, isCreatorMode = false): boolean {
   if (filters.maxFollowers !== null) {
     if (post.author_followers === null || post.author_followers >= filters.maxFollowers) return false;
   }
@@ -173,6 +201,11 @@ export function matchesFilters(post: OutlierPost, filters: SearchFilters): boole
   }
   if (filters.minRatio !== null) {
     if (post.views_to_followers_ratio === null || post.views_to_followers_ratio <= filters.minRatio) return false;
+  }
+  if (isCreatorMode && filters.minCreatorMultiple !== null) {
+    if (post.outlier_multiple === null || post.outlier_multiple === undefined || post.outlier_multiple < filters.minCreatorMultiple) {
+      return false;
+    }
   }
   if (filters.requireBookmarksGtLikes) {
     if (post.bookmarks === null || post.likes === null || post.bookmarks <= post.likes) return false;
@@ -189,7 +222,7 @@ export function formatCompactNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "—";
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 10_000 ? 1 : 1).replace(/\.0$/, "")}K`;
-  return n.toLocaleString("en-US");
+  return Math.round(n).toLocaleString("en-US");
 }
 
 export function formatRatio(ratio: number | null | undefined): string {
@@ -209,8 +242,14 @@ export function formatPostDate(iso: string): string {
   });
 }
 
-export function describeFiltersSummary(filters: SearchFilters): string[] {
+export function describeFiltersSummary(filters: SearchFilters, isCreatorMode = false): string[] {
   const chips: string[] = [];
+  if (isCreatorMode && filters.minCreatorMultiple !== null) {
+    chips.push(`≥ ${filters.minCreatorMultiple}× median views`);
+  }
+  if (isCreatorMode) {
+    chips.push(`Baseline: last ${filters.baselinePosts} posts`);
+  }
   if (filters.maxFollowers !== null) chips.push(`< ${formatCompactNumber(filters.maxFollowers)} followers`);
   if (filters.minViews !== null) chips.push(`> ${formatCompactNumber(filters.minViews)} views`);
   if (filters.minRatio !== null) chips.push(`> ${filters.minRatio}:1 ratio`);

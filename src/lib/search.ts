@@ -16,7 +16,10 @@ export const SEMANTIC_SIMILARITY_THRESHOLD = 0.793;
 export interface CreatorProfileSummary {
   handle: string;
   name: string | null;
-  followers: number;
+  followers: number | null;
+  medianViews: number | null;
+  baselinePostCount: number;
+  baselineTarget: number;
 }
 
 export interface FilterDiagnostics {
@@ -135,18 +138,32 @@ type StoredMetricRow = {
   posted_at: string;
 };
 
+function computeMedian(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[mid];
+  }
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 function computeFilterDiagnostics(
   rows: StoredMetricRow[],
   filters: SearchFilters,
   creatorProfile: CreatorProfileSummary | null,
+  isCreatorMode: boolean,
 ): FilterDiagnostics | null {
   if (rows.length === 0) return null;
 
   const reasons: string[] = [];
   const suggestedRelaxPatch: Partial<SearchFilters> = {};
+  const medianViews = creatorProfile?.medianViews ?? null;
 
   const passFollowers = rows.filter(
-    (r) => filters.maxFollowers === null || (r.author_followers !== null && r.author_followers < filters.maxFollowers),
+    (r) =>
+      filters.maxFollowers === null ||
+      (r.author_followers !== null && r.author_followers < filters.maxFollowers),
   ).length;
   const passViews = rows.filter(
     (r) => filters.minViews === null || (r.views !== null && r.views > filters.minViews),
@@ -155,6 +172,15 @@ function computeFilterDiagnostics(
     (r) =>
       filters.minRatio === null ||
       (r.views_to_followers_ratio !== null && r.views_to_followers_ratio > filters.minRatio),
+  ).length;
+  const passCreatorMultiple = rows.filter(
+    (r) =>
+      !isCreatorMode ||
+      filters.minCreatorMultiple === null ||
+      (r.views !== null &&
+        medianViews !== null &&
+        medianViews > 0 &&
+        r.views / medianViews >= filters.minCreatorMultiple),
   ).length;
   const passBookmarks = rows.filter(
     (r) =>
@@ -176,9 +202,30 @@ function computeFilterDiagnostics(
     .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
   const maxViews = viewsList.length > 0 ? Math.max(...viewsList) : null;
 
+  const multiples =
+    isCreatorMode && medianViews !== null && medianViews > 0
+      ? rows
+          .map((r) => (typeof r.views === "number" && Number.isFinite(r.views) ? r.views / medianViews : null))
+          .filter((v): v is number => v !== null)
+      : [];
+  const maxMultiple = multiples.length > 0 ? Math.max(...multiples) : null;
+
+  if (isCreatorMode && filters.minCreatorMultiple !== null && passCreatorMultiple === 0) {
+    suggestedRelaxPatch.minCreatorMultiple = null;
+    if (medianViews !== null && medianViews > 0 && maxMultiple !== null) {
+      reasons.push(
+        `Highest stored post is ${formatRatio(maxMultiple)} median views (below ≥ ${filters.minCreatorMultiple}× median filter; median is ${formatCompactNumber(medianViews)} views across last ${creatorProfile?.baselinePostCount ?? 0} posts)`,
+      );
+    } else {
+      reasons.push(
+        `Stored posts don't have enough view metrics to qualify for the ≥ ${filters.minCreatorMultiple}× median filter`,
+      );
+    }
+  }
+
   if (filters.maxFollowers !== null && passFollowers === 0) {
     suggestedRelaxPatch.maxFollowers = null;
-    if (creatorProfile) {
+    if (creatorProfile && creatorProfile.followers !== null) {
       reasons.push(
         `@${creatorProfile.handle} has ${formatCompactNumber(creatorProfile.followers)} followers (above your < ${formatCompactNumber(filters.maxFollowers)} Max Followers filter)`,
       );
@@ -218,14 +265,31 @@ function computeFilterDiagnostics(
   }
 
   // If individual filters each passed on different subsets, their combination still yielded 0:
-  // relax all active constraints so the 1-click button is guaranteed to reveal stored posts.
+  // give a specific explanation and relax active constraints so the 1-click button always reveals stored posts.
   if (Object.keys(suggestedRelaxPatch).length === 0) {
+    if (isCreatorMode && filters.minCreatorMultiple !== null && filters.maxAgeDays !== null && medianViews !== null && medianViews > 0) {
+      const recentMultiples = rows
+        .filter((r) => cutoffMs === null || (Number.isFinite(Date.parse(r.posted_at)) && Date.parse(r.posted_at) >= cutoffMs))
+        .map((r) => (typeof r.views === "number" && Number.isFinite(r.views) ? r.views / medianViews : null))
+        .filter((v): v is number => v !== null);
+      const maxRecentMultiple = recentMultiples.length > 0 ? Math.max(...recentMultiples) : null;
+      if (maxRecentMultiple !== null) {
+        reasons.push(
+          `No post in the last ${filters.maxAgeDays} days reached ≥ ${filters.minCreatorMultiple}× median views (highest recent post is ${formatRatio(maxRecentMultiple)} median; median is ${formatCompactNumber(medianViews)} views across last ${creatorProfile?.baselinePostCount ?? 0} posts)`,
+        );
+      } else {
+        reasons.push("No single stored post met every active filter at the same time");
+      }
+    } else {
+      reasons.push("No single stored post met every active filter at the same time");
+    }
+
+    if (isCreatorMode && filters.minCreatorMultiple !== null) suggestedRelaxPatch.minCreatorMultiple = null;
     if (filters.maxFollowers !== null) suggestedRelaxPatch.maxFollowers = null;
     if (filters.minViews !== null) suggestedRelaxPatch.minViews = null;
     if (filters.minRatio !== null) suggestedRelaxPatch.minRatio = null;
     if (filters.requireBookmarksGtLikes) suggestedRelaxPatch.requireBookmarksGtLikes = false;
     if (filters.maxAgeDays !== null) suggestedRelaxPatch.maxAgeDays = null;
-    reasons.push("No single stored post met every active filter at the same time");
   } else {
     // Also verify whether applying suggestedRelaxPatch alone yields > 0 posts; if not, relax remaining active filters
     const nextFilters: SearchFilters = { ...filters, ...suggestedRelaxPatch };
@@ -234,11 +298,19 @@ function computeFilterDiagnostics(
       if (nextFilters.maxFollowers !== null && (r.author_followers === null || r.author_followers >= nextFilters.maxFollowers)) return false;
       if (nextFilters.minViews !== null && (r.views === null || r.views <= nextFilters.minViews)) return false;
       if (nextFilters.minRatio !== null && (r.views_to_followers_ratio === null || r.views_to_followers_ratio <= nextFilters.minRatio)) return false;
+      if (
+        isCreatorMode &&
+        nextFilters.minCreatorMultiple !== null &&
+        (r.views === null || medianViews === null || medianViews <= 0 || r.views / medianViews < nextFilters.minCreatorMultiple)
+      ) {
+        return false;
+      }
       if (nextFilters.requireBookmarksGtLikes && (r.bookmarks === null || r.likes === null || r.bookmarks <= r.likes)) return false;
       if (nextCutoff !== null && (!Number.isFinite(Date.parse(r.posted_at)) || Date.parse(r.posted_at) < nextCutoff)) return false;
       return true;
     });
     if (!wouldMatch) {
+      if (isCreatorMode && filters.minCreatorMultiple !== null) suggestedRelaxPatch.minCreatorMultiple = null;
       if (filters.maxFollowers !== null) suggestedRelaxPatch.maxFollowers = null;
       if (filters.minViews !== null) suggestedRelaxPatch.minViews = null;
       if (filters.minRatio !== null) suggestedRelaxPatch.minRatio = null;
@@ -293,6 +365,8 @@ export async function searchDatabaseOutliers(params: {
         p_min_similarity: SEMANTIC_SIMILARITY_THRESHOLD,
         p_sort_by: filters.sortBy,
         p_limit: limit,
+        p_min_creator_multiple: mode === "creator" ? filters.minCreatorMultiple : null,
+        p_baseline_posts: filters.baselinePosts,
       }),
       admin.from("outliers_posts").select("id", { count: "exact", head: true }),
       queryKey
@@ -331,6 +405,11 @@ export async function searchDatabaseOutliers(params: {
       typeof row.views_to_followers_ratio === "number" ? row.views_to_followers_ratio : null,
     discovered_at: String(row.discovered_at),
     similarity: typeof row.similarity === "number" ? row.similarity : null,
+    creator_median_views:
+      typeof row.creator_median_views === "number" ? row.creator_median_views : null,
+    creator_baseline_count:
+      typeof row.creator_baseline_count === "number" ? row.creator_baseline_count : null,
+    outlier_multiple: typeof row.outlier_multiple === "number" ? row.outlier_multiple : null,
   }));
 
   let existingTopicPostIds: string[] = posts.map((p) => p.x_post_id);
@@ -339,6 +418,7 @@ export async function searchDatabaseOutliers(params: {
   let filterDiagnostics: FilterDiagnostics | null = null;
 
   if (mode === "creator" && creatorHandle) {
+    const baselineLimit = Math.max(100, filters.baselinePosts);
     const [{ data: allCreatorPosts, count: creatorPostCount }, { data: creatorRow }] = await Promise.all([
       admin
         .from("outliers_posts")
@@ -346,8 +426,9 @@ export async function searchDatabaseOutliers(params: {
           count: "exact",
         })
         .ilike("author_handle", creatorHandle)
-        .order("views", { ascending: false, nullsFirst: false })
-        .limit(80),
+        .order("posted_at", { ascending: false })
+        .order("x_post_id", { ascending: false })
+        .limit(baselineLimit),
       admin
         .from("outliers_creators")
         .select("handle, display_name, followers_count")
@@ -359,15 +440,27 @@ export async function searchDatabaseOutliers(params: {
     existingTopicPostIds = Array.from(
       new Set([...existingTopicPostIds, ...storedRows.map((r) => r.x_post_id)]),
     );
-    if (creatorRow) {
+
+    const baselineViews = storedRows
+      .filter((r) => typeof r.views === "number" && Number.isFinite(r.views))
+      .slice(0, filters.baselinePosts)
+      .map((r) => r.views as number);
+    const medianViews = computeMedian(baselineViews);
+
+    if (creatorRow || storedRows.length > 0) {
+      const fallbackFollowers =
+        storedRows.find((r) => typeof r.author_followers === "number")?.author_followers ?? null;
       creatorProfile = {
-        handle: creatorRow.handle,
-        name: creatorRow.display_name,
-        followers: creatorRow.followers_count,
+        handle: creatorRow?.handle ?? creatorHandle.toLowerCase(),
+        name: creatorRow?.display_name ?? null,
+        followers: creatorRow?.followers_count ?? fallbackFollowers,
+        medianViews,
+        baselinePostCount: baselineViews.length,
+        baselineTarget: filters.baselinePosts,
       };
     }
     if (posts.length === 0 && storedRows.length > 0) {
-      filterDiagnostics = computeFilterDiagnostics(storedRows, filters, creatorProfile);
+      filterDiagnostics = computeFilterDiagnostics(storedRows, filters, creatorProfile, true);
     }
   } else if (mode === "topic" && queryEmbeddingVector) {
     const { data: broaderMatches } = await admin.rpc("search_outliers_posts", {
@@ -382,6 +475,8 @@ export async function searchDatabaseOutliers(params: {
       p_min_similarity: SEMANTIC_SIMILARITY_THRESHOLD,
       p_sort_by: "newest",
       p_limit: 80,
+      p_min_creator_multiple: null,
+      p_baseline_posts: filters.baselinePosts,
     });
     const broaderList = (broaderMatches ?? []) as StoredMetricRow[];
     unfilteredMatchCount = Math.max(posts.length, broaderList.length);
@@ -389,7 +484,7 @@ export async function searchDatabaseOutliers(params: {
       new Set([...existingTopicPostIds, ...broaderList.map((r) => r.x_post_id)]),
     );
     if (posts.length === 0 && broaderList.length > 0) {
-      filterDiagnostics = computeFilterDiagnostics(broaderList, filters, null);
+      filterDiagnostics = computeFilterDiagnostics(broaderList, filters, null, false);
     }
   }
 

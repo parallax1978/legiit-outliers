@@ -46,6 +46,7 @@ export interface DiscoveryResult {
   newlyStoredCount: number;
   updatedExistingCount: number;
   qualifyingNewPosts: OutlierPost[];
+  newlyStoredPostIds: string[];
   allStoredNewPosts: number;
 }
 
@@ -277,29 +278,34 @@ function buildCreatorDiscoveryPrompt(
   excludePostIds: string[],
   fromDate: string | null,
   today: string,
+  baselinePosts = 50,
 ): { system: string; user: string } {
   const excludedIdsNote =
     excludePostIds.length > 0
-      ? `\nDO NOT RETURN THESE ALREADY-STORED POST IDs (find OTHER posts by @${handle}):\n${excludePostIds.slice(0, 60).join(", ")}`
+      ? `\nDO NOT RETURN THESE ALREADY-STORED POST IDs (find OTHER posts by @${handle}, paging further back with max_id: or until: as needed):\n${excludePostIds.slice(0, 60).join(", ")}`
       : "";
 
+  const targetCount = Math.min(50, Math.max(25, baselinePosts));
   const system = [
-    "You retrieve public X posts from a specific creator using x_keyword_search.",
+    "You retrieve public original X posts from a specific creator using x_keyword_search so our system can calculate an accurate median-views baseline across their recent posts and spot outlier posts (>= 3x median views).",
     "STRICT RULES:",
     "1. Return ONLY real posts returned by your X search tools in this request. NEVER invent any post, URL, text, timestamp, or metric.",
-    "2. Return EVERY distinct genuine post returned by your searches (up to 40 posts) — do NOT drop posts based on engagement or date; our shared database stores every discovered post and filters afterward.",
-    "3. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown.",
-    "4. Copy exact text word-for-word and exact pbs.twimg.com media/avatar URLs if shown.",
-    "5. Do NOT call x_user_search in this step — focus tool calls on searching posts from this handle across Top and Latest sort orders.",
+    `2. Gather up to ${targetCount} distinct original posts from @${handle}. Page backward through their timeline using Latest sort with max_id: or until:YYYY-MM-DD so you capture an unbiased sample of their last ${targetCount} recent posts (both typical posts AND breakout posts), PLUS a Top-sorted search so their highest-performing posts are included.`,
+    "3. Return EVERY distinct genuine post returned by your searches (up to 50 posts) — do NOT drop lower-view posts; normal posts are essential for computing an accurate median views baseline.",
+    "4. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown.",
+    "5. Copy exact text word-for-word and exact pbs.twimg.com media/avatar URLs if shown.",
+    "6. Do NOT call x_user_search in this step — spend all tool calls on x_keyword_search.",
   ].join("\n");
 
-  const windowPhrase = fromDate ? `published between ${fromDate} and ${today}` : "from any time (no date cutoff — include their all-time top posts as well as recent posts)";
+  const topSearchQuery = fromDate
+    ? `from:${handle} -is:retweet -is:reply since:${fromDate}`
+    : `from:${handle} -is:retweet -is:reply`;
   const user = [
-    `Today is ${today} (UTC). Find public original X posts authored by @${handle} ${windowPhrase}.`,
-    `Run 3 parallel x_keyword_search calls with count=10:`,
-    `1. from:${handle} -is:retweet -is:reply (sort Top)`,
-    `2. from:${handle} -is:retweet -is:reply min_faves:20 (sort Top)`,
-    `3. from:${handle} -is:retweet -is:reply (sort Latest)`,
+    `Today is ${today} (UTC). Collect up to ${targetCount} original public X posts authored by @${handle} to build their recent ${targetCount}-post baseline and capture their top breakout posts.`,
+    `Search strategy:`,
+    `1. Call x_keyword_search for \`from:${handle} -is:retweet -is:reply\` (mode Latest, count=10) to get their newest original posts.`,
+    `2. Page backward 2-3 more times with \`from:${handle} -is:retweet -is:reply max_id:<lowest_id_minus_1>\` (or earlier \`until:YYYY-MM-DD\`, mode Latest, count=10) to build an unbiased baseline of up to ${targetCount} recent posts.`,
+    `3. Also run \`${topSearchQuery}\` (mode Top, count=10) so their highest-performing breakout posts in the active date range are guaranteed to be captured.`,
     excludedIdsNote,
     `Return EVERY distinct genuine post you retrieved with exact metrics so all discovered posts are stored in the shared database.`,
   ]
@@ -460,16 +466,18 @@ export async function discoverOutliersWithGrok(params: {
   const toDateExclusive = maxAgeDays !== null ? addDaysIso(1) : null;
 
   const prompt = creatorHandle
-    ? buildCreatorDiscoveryPrompt(creatorHandle, excludePostIds, fromDate, today)
+    ? buildCreatorDiscoveryPrompt(creatorHandle, excludePostIds, fromDate, today, filters.baselinePosts)
     : buildTopicDiscoveryPrompt(query, filters, excludePostIds, excludeHandles, roundIndex, fromDate, today);
 
-  // Step A: Discover real posts via Grok x_search (never set allowed_x_handles on tool)
+  // Step A: Discover real posts via Grok x_search (never set allowed_x_handles on tool).
+  // For creator searches, omit tool-level from_date so we can gather an unbiased last-50-posts baseline
+  // even for less frequent posters, while the prompt's Top query targets the active date range and SQL enforces maxAgeDays.
   const xSearchTool: Record<string, unknown> = {
     type: "x_search",
     enable_image_understanding: false,
     enable_video_understanding: false,
   };
-  if (fromDate && toDateExclusive) {
+  if (!creatorHandle && fromDate && toDateExclusive) {
     xSearchTool.from_date = fromDate;
     xSearchTool.to_date = toDateExclusive;
   }
@@ -478,10 +486,10 @@ export async function discoverOutliersWithGrok(params: {
     model: DEFAULT_MODEL,
     tools: [xSearchTool],
     tool_choice: "auto",
-    max_turns: 5,
+    max_turns: creatorHandle ? 7 : 5,
     temperature: 0.7,
     top_p: 0.95,
-    max_output_tokens: 24000,
+    max_output_tokens: creatorHandle ? 32000 : 24000,
     text: {
       format: {
         type: "json_schema",
@@ -513,16 +521,16 @@ export async function discoverOutliersWithGrok(params: {
     reposts: number | null;
   }> = [];
 
-function snowflakeToIso(postId: string): string | null {
-  try {
-    const idBig = BigInt(postId);
-    const ms = Number((idBig >> BigInt(22)) + BigInt(1288834974657));
-    if (!Number.isFinite(ms) || ms < 1288834974657 || ms > Date.now() + 86_400_000) return null;
-    return new Date(ms).toISOString();
-  } catch {
-    return null;
+  function snowflakeToIso(postId: string): string | null {
+    try {
+      const idBig = BigInt(postId);
+      const ms = Number((idBig >> BigInt(22)) + BigInt(1288834974657));
+      if (!Number.isFinite(ms) || ms < 1288834974657 || ms > Date.now() + 86_400_000) return null;
+      return new Date(ms).toISOString();
+    } catch {
+      return null;
+    }
   }
-}
 
   for (const raw of stepA.posts ?? []) {
     const postId = extractPostId(raw.post_id, raw.url);
@@ -564,6 +572,7 @@ function snowflakeToIso(postId: string): string | null {
       newlyStoredCount: 0,
       updatedExistingCount: 0,
       qualifyingNewPosts: [],
+      newlyStoredPostIds: [],
       allStoredNewPosts: 0,
     };
   }
@@ -663,17 +672,16 @@ function snowflakeToIso(postId: string): string | null {
     );
   }
 
-  const qualifyingNewPosts = storedNewRows.filter(
-    (post) =>
-      (!creatorHandle || post.author_handle.toLowerCase() === creatorHandle.toLowerCase()) &&
-      matchesFilters(post, filters),
-  );
+  const qualifyingNewPosts = creatorHandle
+    ? []
+    : storedNewRows.filter((post) => matchesFilters(post, filters, false));
 
   return {
     discoveredCount: validCandidates.length,
     newlyStoredCount: storedNewRows.length,
     updatedExistingCount: existingCandidates.length,
     qualifyingNewPosts,
+    newlyStoredPostIds: storedNewRows.map((p) => p.x_post_id),
     allStoredNewPosts: storedNewRows.length,
   };
 }

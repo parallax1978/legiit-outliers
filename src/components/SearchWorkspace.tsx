@@ -19,8 +19,11 @@ import {
 import { BrandLogo } from "./BrandLogo";
 import { PostCard } from "./PostCard";
 import {
+  DEFAULT_CREATOR_FILTERS,
   DEFAULT_FILTERS,
+  defaultsForMode,
   describeFiltersSummary,
+  formatCompactNumber,
   parseSearchIntent,
   type OutlierPost,
   type SavedCollection,
@@ -49,31 +52,69 @@ function parseOptionalFloat(raw: string | null, fallback: number | null): number
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+function sameFilters(a: SearchFilters, b: SearchFilters): boolean {
+  return (
+    a.maxFollowers === b.maxFollowers &&
+    a.minViews === b.minViews &&
+    a.minRatio === b.minRatio &&
+    a.minCreatorMultiple === b.minCreatorMultiple &&
+    a.baselinePosts === b.baselinePosts &&
+    a.requireBookmarksGtLikes === b.requireBookmarksGtLikes &&
+    a.maxAgeDays === b.maxAgeDays &&
+    a.sortBy === b.sortBy
+  );
+}
+
 function filtersFromParams(params: URLSearchParams): SearchFilters {
+  const q = params.get("q") ?? "";
+  const isCreator = params.get("creator") === "1" || parseSearchIntent(q).mode === "creator";
+  const base = defaultsForMode(isCreator);
+
   const sortRaw = params.get("sortBy");
-  const validSorts: SortOption[] = ["best", "ratio", "views", "bookmarks", "newest", "followers_asc"];
-  const sortBy = validSorts.includes(sortRaw as SortOption)
-    ? (sortRaw as SortOption)
-    : DEFAULT_FILTERS.sortBy;
+  const validSorts: SortOption[] = [
+    "multiple",
+    "ratio",
+    "best",
+    "views",
+    "bookmarks",
+    "newest",
+    "followers_asc",
+  ];
+  let sortBy = validSorts.includes(sortRaw as SortOption) ? (sortRaw as SortOption) : base.sortBy;
+  if (!isCreator && sortBy === "multiple") {
+    sortBy = DEFAULT_FILTERS.sortBy;
+  }
 
   const bmParam = params.get("bmGtLikes");
+  const baselineParsed = parseOptionalInt(params.get("baseline"), base.baselinePosts);
   return {
-    maxFollowers: parseOptionalInt(params.get("maxFollowers"), DEFAULT_FILTERS.maxFollowers),
-    minViews: parseOptionalInt(params.get("minViews"), DEFAULT_FILTERS.minViews),
-    minRatio: parseOptionalFloat(params.get("minRatio"), DEFAULT_FILTERS.minRatio),
-    requireBookmarksGtLikes: bmParam === null ? DEFAULT_FILTERS.requireBookmarksGtLikes : bmParam === "1",
-    maxAgeDays: parseOptionalInt(params.get("maxAgeDays"), DEFAULT_FILTERS.maxAgeDays),
+    maxFollowers: parseOptionalInt(params.get("maxFollowers"), base.maxFollowers),
+    minViews: parseOptionalInt(params.get("minViews"), base.minViews),
+    minRatio: parseOptionalFloat(params.get("minRatio"), base.minRatio),
+    minCreatorMultiple: parseOptionalFloat(params.get("minMultiple"), base.minCreatorMultiple),
+    baselinePosts: baselineParsed !== null && baselineParsed >= 5 ? baselineParsed : base.baselinePosts,
+    requireBookmarksGtLikes:
+      bmParam === null ? base.requireBookmarksGtLikes : bmParam === "1",
+    maxAgeDays: parseOptionalInt(params.get("maxAgeDays"), base.maxAgeDays),
     sortBy,
   };
 }
 
 function buildSearchUrl(query: string, filters: SearchFilters, forceCreator: boolean): string {
   const sp = new URLSearchParams();
+  const isCreator = forceCreator || parseSearchIntent(query).mode === "creator";
   if (query.trim()) sp.set("q", query.trim());
   if (forceCreator) sp.set("creator", "1");
   sp.set("maxFollowers", filters.maxFollowers === null ? "any" : String(filters.maxFollowers));
   sp.set("minViews", filters.minViews === null ? "any" : String(filters.minViews));
   sp.set("minRatio", filters.minRatio === null ? "any" : String(filters.minRatio));
+  if (isCreator) {
+    sp.set(
+      "minMultiple",
+      filters.minCreatorMultiple === null ? "any" : String(filters.minCreatorMultiple),
+    );
+    sp.set("baseline", String(filters.baselinePosts));
+  }
   sp.set("bmGtLikes", filters.requireBookmarksGtLikes ? "1" : "0");
   sp.set("maxAgeDays", filters.maxAgeDays === null ? "any" : String(filters.maxAgeDays));
   sp.set("sortBy", filters.sortBy);
@@ -86,11 +127,15 @@ export function SearchWorkspace() {
 
   const initialQuery = searchParams.get("q") ?? "";
   const initialCreator = searchParams.get("creator") === "1";
+  const initialIsCreator = initialCreator || parseSearchIntent(initialQuery).mode === "creator";
   const initialFilters = useMemo(() => filtersFromParams(searchParams), [searchParams]);
 
   const [inputValue, setInputValue] = useState(initialQuery);
   const [activeQuery, setActiveQuery] = useState(initialQuery);
   const [forceCreator, setForceCreator] = useState(initialCreator);
+  const [filterMode, setFilterMode] = useState<"creator" | "topic">(
+    initialIsCreator ? "creator" : "topic",
+  );
   const [filters, setFilters] = useState<SearchFilters>(initialFilters);
   const [filtersOpen, setFiltersOpen] = useState(false);
 
@@ -101,14 +146,19 @@ export function SearchWorkspace() {
   const [creatorProfile, setCreatorProfile] = useState<{
     handle: string;
     name: string | null;
-    followers: number;
+    followers: number | null;
+    medianViews: number | null;
+    baselinePostCount: number;
+    baselineTarget: number;
   } | null>(null);
   const [filterDiagnostics, setFilterDiagnostics] = useState<{
     totalStored: number;
     reasons: string[];
     suggestedRelaxPatch: Partial<SearchFilters>;
   } | null>(null);
-  const [activeMode, setActiveMode] = useState<"creator" | "topic">("topic");
+  const [activeMode, setActiveMode] = useState<"creator" | "topic">(
+    initialIsCreator ? "creator" : "topic",
+  );
   const [activeHandle, setActiveHandle] = useState<string | null>(null);
 
   const [hasSearched, setHasSearched] = useState(Boolean(initialQuery.trim()));
@@ -325,6 +375,9 @@ export function SearchWorkspace() {
       setInputValue("");
       setActiveQuery("");
       setForceCreator(false);
+      setFilterMode("topic");
+      setActiveMode("topic");
+      setActiveHandle(null);
       setFilters(DEFAULT_FILTERS);
       setFiltersOpen(false);
       setPosts([]);
@@ -355,6 +408,7 @@ export function SearchWorkspace() {
       return;
     }
     const creator = searchParams.get("creator") === "1";
+    const isCreatorQuery = creator || parseSearchIntent(q).mode === "creator";
     const fromSaved = searchParams.get("fromSaved") === "1";
     const parsedFilters = filtersFromParams(searchParams);
     const key = `${q}|${creator}|${JSON.stringify(parsedFilters)}`;
@@ -362,6 +416,7 @@ export function SearchWorkspace() {
       lastAutoSearchedKey.current = key;
       setInputValue(q);
       setForceCreator(creator);
+      setFilterMode(isCreatorQuery ? "creator" : "topic");
       setFilters(parsedFilters);
       // Saved Searches must NEVER auto-trigger paid Grok discovery (database-only on open).
       void runDatabaseSearch(q, parsedFilters, creator, false, !fromSaved);
@@ -376,28 +431,45 @@ export function SearchWorkspace() {
       return;
     }
     const intent = parseSearchIntent(trimmed);
-    const useCreator = forceCreator || intent.mode === "creator";
-    setForceCreator(useCreator);
-    const nextKey = `${trimmed}|${useCreator}|${JSON.stringify(filters)}`;
+    const explicitCreatorFlag = forceCreator && intent.mode !== "creator";
+    const useCreator = explicitCreatorFlag || intent.mode === "creator";
+    const targetMode: "creator" | "topic" = useCreator ? "creator" : "topic";
+    const filtersToUse = targetMode !== filterMode ? defaultsForMode(useCreator) : filters;
+    setForceCreator(explicitCreatorFlag);
+    if (targetMode !== filterMode) {
+      setFilterMode(targetMode);
+      setFilters(filtersToUse);
+    }
+    const nextKey = `${trimmed}|${explicitCreatorFlag}|${JSON.stringify(filtersToUse)}`;
     lastAutoSearchedKey.current = nextKey;
-    void runDatabaseSearch(trimmed, filters, useCreator, true, true);
+    void runDatabaseSearch(trimmed, filtersToUse, explicitCreatorFlag, true, true);
   }
 
   function handleExampleClick(query: string) {
+    const filtersToUse = filterMode !== "topic" ? DEFAULT_FILTERS : filters;
     setInputValue(query);
     setForceCreator(false);
-    const nextKey = `${query}|false|${JSON.stringify(filters)}`;
+    if (filterMode !== "topic") {
+      setFilterMode("topic");
+      setFilters(DEFAULT_FILTERS);
+    }
+    const nextKey = `${query}|false|${JSON.stringify(filtersToUse)}`;
     lastAutoSearchedKey.current = nextKey;
-    void runDatabaseSearch(query, filters, false, true, true);
+    void runDatabaseSearch(query, filtersToUse, false, true, true);
   }
 
   function handleSearchCreator(handle: string) {
     const clean = `@${handle.replace(/^@+/, "")}`;
+    const filtersToUse = filterMode !== "creator" ? DEFAULT_CREATOR_FILTERS : filters;
     setInputValue(clean);
-    setForceCreator(true);
-    const nextKey = `${clean}|true|${JSON.stringify(filters)}`;
+    setForceCreator(false);
+    if (filterMode !== "creator") {
+      setFilterMode("creator");
+      setFilters(DEFAULT_CREATOR_FILTERS);
+    }
+    const nextKey = `${clean}|false|${JSON.stringify(filtersToUse)}`;
     lastAutoSearchedKey.current = nextKey;
-    void runDatabaseSearch(clean, filters, true, true, true);
+    void runDatabaseSearch(clean, filtersToUse, false, true, true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -412,12 +484,15 @@ export function SearchWorkspace() {
     }
   }
 
+  const isCreatorUi = hasSearched ? activeMode === "creator" : filterMode === "creator";
+
   function resetFilters() {
-    setFilters(DEFAULT_FILTERS);
+    const defaults = defaultsForMode(isCreatorUi);
+    setFilters(defaults);
     if (activeQuery.trim()) {
-      const nextKey = `${activeQuery}|${forceCreator}|${JSON.stringify(DEFAULT_FILTERS)}`;
+      const nextKey = `${activeQuery}|${forceCreator}|${JSON.stringify(defaults)}`;
       lastAutoSearchedKey.current = nextKey;
-      void runDatabaseSearch(activeQuery, DEFAULT_FILTERS, forceCreator, true, false);
+      void runDatabaseSearch(activeQuery, defaults, forceCreator, true, false);
     }
   }
 
@@ -524,19 +599,40 @@ export function SearchWorkspace() {
     await handleToggleCollection(post, collection.id, false);
   }
 
-  const filterChips = describeFiltersSummary(filters);
-  const isCustomFilters =
-    filters.maxFollowers !== DEFAULT_FILTERS.maxFollowers ||
-    filters.minViews !== DEFAULT_FILTERS.minViews ||
-    filters.minRatio !== DEFAULT_FILTERS.minRatio ||
-    filters.requireBookmarksGtLikes !== DEFAULT_FILTERS.requireBookmarksGtLikes ||
-    filters.maxAgeDays !== DEFAULT_FILTERS.maxAgeDays;
+  const activeDefaults = defaultsForMode(isCreatorUi);
+  const filterChips = describeFiltersSummary(filters, isCreatorUi);
+  const hasAnyActiveFilter = isCreatorUi
+    ? filters.minCreatorMultiple !== null ||
+      filters.maxFollowers !== null ||
+      filters.minViews !== null ||
+      filters.minRatio !== null ||
+      filters.requireBookmarksGtLikes ||
+      filters.maxAgeDays !== null
+    : filters.maxFollowers !== null ||
+      filters.minViews !== null ||
+      filters.minRatio !== null ||
+      filters.requireBookmarksGtLikes ||
+      filters.maxAgeDays !== null;
+
+  const isCustomFilters = isCreatorUi
+    ? filters.minCreatorMultiple !== activeDefaults.minCreatorMultiple ||
+      filters.baselinePosts !== activeDefaults.baselinePosts ||
+      filters.maxAgeDays !== activeDefaults.maxAgeDays ||
+      filters.maxFollowers !== activeDefaults.maxFollowers ||
+      filters.requireBookmarksGtLikes !== activeDefaults.requireBookmarksGtLikes ||
+      filters.minViews !== activeDefaults.minViews ||
+      filters.minRatio !== activeDefaults.minRatio
+    : filters.maxFollowers !== activeDefaults.maxFollowers ||
+      filters.minViews !== activeDefaults.minViews ||
+      filters.minRatio !== activeDefaults.minRatio ||
+      filters.requireBookmarksGtLikes !== activeDefaults.requireBookmarksGtLikes ||
+      filters.maxAgeDays !== activeDefaults.maxAgeDays;
 
   const filterPanel = (
     <div className="mt-4 rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-card sm:p-5">
       <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E5E7EB]">
         <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-          Outlier Qualification Filters
+          {isCreatorUi ? "Creator Outlier Filters" : "Outlier Qualification Filters"}
         </span>
         {isCustomFilters && (
           <button
@@ -550,120 +646,232 @@ export function SearchWorkspace() {
         )}
       </div>
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        {/* Max Followers */}
-        <div>
-          <label htmlFor="filter-max-followers" className="block text-xs font-semibold text-[#0F172A]">
-            Max Followers
-          </label>
-          <select
-            id="filter-max-followers"
-            value={filters.maxFollowers === null ? "any" : String(filters.maxFollowers)}
-            onChange={(e) =>
-              applyFilterChange({
-                maxFollowers: e.target.value === "any" ? null : Number(e.target.value),
-              })
-            }
-            className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
-          >
-            <option value="any">Any follower count</option>
-            <option value="2500">Under 2,500</option>
-            <option value="5000">Under 5,000</option>
-            <option value="10000">Under 10,000 (default)</option>
-            <option value="25000">Under 25,000</option>
-            <option value="50000">Under 50,000</option>
-            <option value="100000">Under 100,000</option>
-          </select>
-        </div>
+      {isCreatorUi ? (
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {/* Views vs Creator Median */}
+          <div>
+            <label htmlFor="filter-min-multiple" className="block text-xs font-semibold text-[#0F172A]">
+              Views
+            </label>
+            <select
+              id="filter-min-multiple"
+              value={filters.minCreatorMultiple === null ? "any" : String(filters.minCreatorMultiple)}
+              onChange={(e) =>
+                applyFilterChange({
+                  minCreatorMultiple: e.target.value === "any" ? null : Number(e.target.value),
+                })
+              }
+              className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+            >
+              <option value="any">Any views</option>
+              <option value="2">At least 2× median</option>
+              <option value="3">At least 3× median (default)</option>
+              <option value="5">At least 5× median</option>
+              <option value="10">At least 10× median</option>
+              <option value="20">At least 20× median</option>
+            </select>
+          </div>
 
-        {/* Min Views */}
-        <div>
-          <label htmlFor="filter-min-views" className="block text-xs font-semibold text-[#0F172A]">
-            Minimum Views
-          </label>
-          <select
-            id="filter-min-views"
-            value={filters.minViews === null ? "any" : String(filters.minViews)}
-            onChange={(e) =>
-              applyFilterChange({
-                minViews: e.target.value === "any" ? null : Number(e.target.value),
-              })
-            }
-            className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
-          >
-            <option value="any">Any views</option>
-            <option value="5000">Over 5,000</option>
-            <option value="10000">Over 10,000 (default)</option>
-            <option value="25000">Over 25,000</option>
-            <option value="50000">Over 50,000</option>
-            <option value="100000">Over 100,000</option>
-            <option value="250000">Over 250,000</option>
-          </select>
-        </div>
+          {/* Baseline Posts */}
+          <div>
+            <label htmlFor="filter-baseline-posts" className="block text-xs font-semibold text-[#0F172A]">
+              Baseline
+            </label>
+            <select
+              id="filter-baseline-posts"
+              value={String(filters.baselinePosts)}
+              onChange={(e) =>
+                applyFilterChange({
+                  baselinePosts: Number(e.target.value),
+                })
+              }
+              className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+            >
+              <option value="20">Last 20 posts</option>
+              <option value="50">Last 50 posts (default)</option>
+              <option value="100">Last 100 posts</option>
+            </select>
+          </div>
 
-        {/* Min Views-to-Followers Ratio */}
-        <div>
-          <label htmlFor="filter-min-ratio" className="block text-xs font-semibold text-[#0F172A]">
-            Min Views : Followers
-          </label>
-          <select
-            id="filter-min-ratio"
-            value={filters.minRatio === null ? "any" : String(filters.minRatio)}
-            onChange={(e) =>
-              applyFilterChange({
-                minRatio: e.target.value === "any" ? null : Number(e.target.value),
-              })
-            }
-            className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
-          >
-            <option value="any">Any ratio</option>
-            <option value="5">Over 5:1</option>
-            <option value="10">Over 10:1</option>
-            <option value="20">Over 20:1 (default)</option>
-            <option value="30">Over 30:1</option>
-            <option value="50">Over 50:1</option>
-            <option value="100">Over 100:1</option>
-          </select>
-        </div>
+          {/* Date Range */}
+          <div>
+            <label htmlFor="filter-max-age" className="block text-xs font-semibold text-[#0F172A]">
+              Date Range
+            </label>
+            <select
+              id="filter-max-age"
+              value={filters.maxAgeDays === null ? "any" : String(filters.maxAgeDays)}
+              onChange={(e) =>
+                applyFilterChange({
+                  maxAgeDays: e.target.value === "any" ? null : Number(e.target.value),
+                })
+              }
+              className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+            >
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days (default)</option>
+              <option value="180">Last 180 days</option>
+              <option value="365">Last 12 months</option>
+              <option value="any">Any time</option>
+            </select>
+          </div>
 
-        {/* Published Within */}
-        <div>
-          <label htmlFor="filter-max-age" className="block text-xs font-semibold text-[#0F172A]">
-            Published Within
-          </label>
-          <select
-            id="filter-max-age"
-            value={filters.maxAgeDays === null ? "any" : String(filters.maxAgeDays)}
-            onChange={(e) =>
-              applyFilterChange({
-                maxAgeDays: e.target.value === "any" ? null : Number(e.target.value),
-              })
-            }
-            className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
-          >
-            <option value="7">Last 7 days</option>
-            <option value="30">Last 30 days</option>
-            <option value="90">Last 90 days (default)</option>
-            <option value="180">Last 180 days</option>
-            <option value="365">Last 12 months</option>
-            <option value="any">Any time</option>
-          </select>
-        </div>
+          {/* Follower Count */}
+          <div>
+            <label htmlFor="filter-max-followers" className="block text-xs font-semibold text-[#0F172A]">
+              Follower Count
+            </label>
+            <select
+              id="filter-max-followers"
+              value={filters.maxFollowers === null ? "any" : String(filters.maxFollowers)}
+              onChange={(e) =>
+                applyFilterChange({
+                  maxFollowers: e.target.value === "any" ? null : Number(e.target.value),
+                })
+              }
+              className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+            >
+              <option value="any">No restriction (default)</option>
+              <option value="2500">Under 2,500</option>
+              <option value="5000">Under 5,000</option>
+              <option value="10000">Under 10,000</option>
+              <option value="25000">Under 25,000</option>
+              <option value="50000">Under 50,000</option>
+              <option value="100000">Under 100,000</option>
+            </select>
+          </div>
 
-        {/* Bookmarks > Likes */}
-        <div className="flex flex-col justify-between">
-          <span className="block text-xs font-semibold text-[#0F172A]">Save Signal</span>
-          <label className="mt-1.5 flex h-9 cursor-pointer items-center justify-between rounded-lg border border-[#E5E7EB] bg-[#F7F7FB] px-3">
-            <span className="text-xs font-medium text-[#0F172A]">Bookmarks &gt; Likes</span>
-            <input
-              type="checkbox"
-              checked={filters.requireBookmarksGtLikes}
-              onChange={(e) => applyFilterChange({ requireBookmarksGtLikes: e.target.checked })}
-              className="h-4 w-4 accent-[#8A12DC] cursor-pointer"
-            />
-          </label>
+          {/* Bookmarks vs Likes */}
+          <div className="flex flex-col justify-between">
+            <span className="block text-xs font-semibold text-[#0F172A]">Bookmarks vs. Likes</span>
+            <label className="mt-1.5 flex h-9 cursor-pointer items-center justify-between rounded-lg border border-[#E5E7EB] bg-[#F7F7FB] px-3">
+              <span className="text-xs font-medium text-[#0F172A]">Bookmarks &gt; Likes</span>
+              <input
+                type="checkbox"
+                checked={filters.requireBookmarksGtLikes}
+                onChange={(e) => applyFilterChange({ requireBookmarksGtLikes: e.target.checked })}
+                className="h-4 w-4 accent-[#8A12DC] cursor-pointer"
+              />
+            </label>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {/* Max Followers */}
+          <div>
+            <label htmlFor="filter-max-followers" className="block text-xs font-semibold text-[#0F172A]">
+              Max Followers
+            </label>
+            <select
+              id="filter-max-followers"
+              value={filters.maxFollowers === null ? "any" : String(filters.maxFollowers)}
+              onChange={(e) =>
+                applyFilterChange({
+                  maxFollowers: e.target.value === "any" ? null : Number(e.target.value),
+                })
+              }
+              className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+            >
+              <option value="any">Any follower count</option>
+              <option value="2500">Under 2,500</option>
+              <option value="5000">Under 5,000</option>
+              <option value="10000">Under 10,000 (default)</option>
+              <option value="25000">Under 25,000</option>
+              <option value="50000">Under 50,000</option>
+              <option value="100000">Under 100,000</option>
+            </select>
+          </div>
+
+          {/* Min Views */}
+          <div>
+            <label htmlFor="filter-min-views" className="block text-xs font-semibold text-[#0F172A]">
+              Minimum Views
+            </label>
+            <select
+              id="filter-min-views"
+              value={filters.minViews === null ? "any" : String(filters.minViews)}
+              onChange={(e) =>
+                applyFilterChange({
+                  minViews: e.target.value === "any" ? null : Number(e.target.value),
+                })
+              }
+              className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+            >
+              <option value="any">Any views</option>
+              <option value="5000">Over 5,000</option>
+              <option value="10000">Over 10,000 (default)</option>
+              <option value="25000">Over 25,000</option>
+              <option value="50000">Over 50,000</option>
+              <option value="100000">Over 100,000</option>
+              <option value="250000">Over 250,000</option>
+            </select>
+          </div>
+
+          {/* Min Views-to-Followers Ratio */}
+          <div>
+            <label htmlFor="filter-min-ratio" className="block text-xs font-semibold text-[#0F172A]">
+              Min Views : Followers
+            </label>
+            <select
+              id="filter-min-ratio"
+              value={filters.minRatio === null ? "any" : String(filters.minRatio)}
+              onChange={(e) =>
+                applyFilterChange({
+                  minRatio: e.target.value === "any" ? null : Number(e.target.value),
+                })
+              }
+              className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+            >
+              <option value="any">Any ratio</option>
+              <option value="5">Over 5:1</option>
+              <option value="10">Over 10:1</option>
+              <option value="20">Over 20:1 (default)</option>
+              <option value="30">Over 30:1</option>
+              <option value="50">Over 50:1</option>
+              <option value="100">Over 100:1</option>
+            </select>
+          </div>
+
+          {/* Published Within */}
+          <div>
+            <label htmlFor="filter-max-age" className="block text-xs font-semibold text-[#0F172A]">
+              Published Within
+            </label>
+            <select
+              id="filter-max-age"
+              value={filters.maxAgeDays === null ? "any" : String(filters.maxAgeDays)}
+              onChange={(e) =>
+                applyFilterChange({
+                  maxAgeDays: e.target.value === "any" ? null : Number(e.target.value),
+                })
+              }
+              className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+            >
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days (default)</option>
+              <option value="180">Last 180 days</option>
+              <option value="365">Last 12 months</option>
+              <option value="any">Any time</option>
+            </select>
+          </div>
+
+          {/* Bookmarks > Likes */}
+          <div className="flex flex-col justify-between">
+            <span className="block text-xs font-semibold text-[#0F172A]">Save Signal</span>
+            <label className="mt-1.5 flex h-9 cursor-pointer items-center justify-between rounded-lg border border-[#E5E7EB] bg-[#F7F7FB] px-3">
+              <span className="text-xs font-medium text-[#0F172A]">Bookmarks &gt; Likes</span>
+              <input
+                type="checkbox"
+                checked={filters.requireBookmarksGtLikes}
+                onChange={(e) => applyFilterChange({ requireBookmarksGtLikes: e.target.checked })}
+                className="h-4 w-4 accent-[#8A12DC] cursor-pointer"
+              />
+            </label>
+          </div>
+        </div>
+      )}
     </div>
   );
 
@@ -685,7 +893,23 @@ export function SearchWorkspace() {
             <input
               type="text"
               value={inputValue}
-              onChange={(e) => setInputValue(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setInputValue(val);
+                const looksCreator =
+                  forceCreator || val.trim().startsWith("@") || parseSearchIntent(val).mode === "creator";
+                if (looksCreator && filterMode === "topic" && sameFilters(filters, DEFAULT_FILTERS)) {
+                  setFilterMode("creator");
+                  setFilters(DEFAULT_CREATOR_FILTERS);
+                } else if (
+                  !looksCreator &&
+                  filterMode === "creator" &&
+                  sameFilters(filters, DEFAULT_CREATOR_FILTERS)
+                ) {
+                  setFilterMode("topic");
+                  setFilters(DEFAULT_FILTERS);
+                }
+              }}
               placeholder="Search SEO, fitness, artificial intelligence, real estate, or @creator..."
               aria-label="Search keyword, topic, industry, or X username"
               autoFocus
@@ -694,7 +918,16 @@ export function SearchWorkspace() {
             {inputValue && (
               <button
                 type="button"
-                onClick={() => setInputValue("")}
+                onClick={() => {
+                  setInputValue("");
+                  if (forceCreator || filterMode === "creator") {
+                    setForceCreator(false);
+                    setFilterMode("topic");
+                    if (sameFilters(filters, DEFAULT_CREATOR_FILTERS)) {
+                      setFilters(DEFAULT_FILTERS);
+                    }
+                  }
+                }}
                 className="rounded-full p-1.5 text-[#94A3B8] hover:bg-[#F7F7FB] hover:text-[#0F172A] cursor-pointer"
                 aria-label="Clear search"
               >
@@ -727,11 +960,20 @@ export function SearchWorkspace() {
           <button
             type="button"
             onClick={() => {
-              setForceCreator((prev) => !prev);
-              if (!inputValue.startsWith("@")) setInputValue("@");
+              const nextCreator = !forceCreator;
+              setForceCreator(nextCreator);
+              if (nextCreator) {
+                setFilterMode("creator");
+                setFilters(DEFAULT_CREATOR_FILTERS);
+                if (!inputValue.startsWith("@")) setInputValue("@");
+              } else {
+                setFilterMode("topic");
+                setFilters(DEFAULT_FILTERS);
+                if (inputValue === "@") setInputValue("");
+              }
             }}
             className={`inline-flex items-center gap-1 rounded-full border px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
-              forceCreator
+              forceCreator || filterMode === "creator"
                 ? "border-[#8A12DC] bg-[#F3E8FF] text-[#8A12DC]"
                 : "border-[#E5E7EB] bg-white text-[#475569] hover:border-[#8A12DC] hover:text-[#8A12DC]"
             }`}
@@ -893,14 +1135,24 @@ export function SearchWorkspace() {
             <span className="rounded-full bg-white border border-[#E5E7EB] px-2.5 py-0.5 text-xs font-semibold text-[#475569]">
               {posts.length} {posts.length === 1 ? "post" : "posts"}
             </span>
-            {activeMode === "creator" && creatorProfile && (
+            {activeMode === "creator" && creatorProfile && creatorProfile.followers !== null && (
               <span className="rounded-full bg-[#F3E8FF] px-2.5 py-0.5 text-xs font-semibold text-[#8A12DC]">
                 {creatorProfile.followers.toLocaleString()} followers
               </span>
             )}
+            {activeMode === "creator" &&
+              creatorProfile &&
+              creatorProfile.medianViews !== null &&
+              creatorProfile.baselinePostCount > 0 && (
+                <span className="rounded-full border border-[#E5E7EB] bg-[#F7F7FB] px-2.5 py-0.5 text-xs font-medium text-[#475569]">
+                  Median: {formatCompactNumber(creatorProfile.medianViews)} views (last{" "}
+                  {creatorProfile.baselinePostCount}{" "}
+                  {creatorProfile.baselinePostCount === 1 ? "post" : "posts"})
+                </span>
+              )}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {filterChips.length > 0 ? (
+            {hasAnyActiveFilter ? (
               filterChips.map((chip) => (
                 <span
                   key={chip}
@@ -941,12 +1193,24 @@ export function SearchWorkspace() {
               onChange={(e) => applyFilterChange({ sortBy: e.target.value as SortOption })}
               className="h-9 rounded-full border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
             >
-              <option value="ratio">Biggest Outliers (Highest Ratio)</option>
-              <option value="best">Under 5K Creators First</option>
-              <option value="views">Most Views</option>
-              <option value="bookmarks">Most Bookmarks</option>
-              <option value="newest">Newest</option>
-              <option value="followers_asc">Fewest Followers</option>
+              {activeMode === "creator" ? (
+                <>
+                  <option value="multiple">Highest Outlier Multiple</option>
+                  <option value="views">Most Views</option>
+                  <option value="bookmarks">Most Bookmarks</option>
+                  <option value="ratio">Highest Views : Followers</option>
+                  <option value="newest">Newest</option>
+                </>
+              ) : (
+                <>
+                  <option value="ratio">Biggest Outliers (Highest Ratio)</option>
+                  <option value="best">Under 5K Creators First</option>
+                  <option value="views">Most Views</option>
+                  <option value="bookmarks">Most Bookmarks</option>
+                  <option value="newest">Newest</option>
+                  <option value="followers_asc">Fewest Followers</option>
+                </>
+              )}
             </select>
           </div>
 
@@ -1116,6 +1380,7 @@ export function SearchWorkspace() {
                             maxFollowers: null,
                             minViews: null,
                             minRatio: null,
+                            minCreatorMultiple: null,
                             requireBookmarksGtLikes: false,
                             maxAgeDays: null,
                           },

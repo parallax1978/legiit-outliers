@@ -144,13 +144,27 @@ export function PostCard({
           </div>
 
           <div className="flex shrink-0 flex-col items-end gap-1">
-            <span
-              className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-1 text-xs font-bold text-[#15803D]"
-              title="Views-to-followers ratio"
-            >
-              <TrendingUp className="h-3.5 w-3.5" />
-              {formatRatio(post.views_to_followers_ratio)}
-            </span>
+            {post.outlier_multiple !== null && post.outlier_multiple !== undefined ? (
+              <span
+                className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-1 text-xs font-bold text-[#15803D]"
+                title={
+                  post.creator_median_views
+                    ? `${formatRatio(post.outlier_multiple)} creator median (${formatCompactNumber(post.creator_median_views)} median views across last ${post.creator_baseline_count ?? 0} posts)`
+                    : "Multiple of creator's median views"
+                }
+              >
+                <TrendingUp className="h-3.5 w-3.5" />
+                {formatRatio(post.outlier_multiple)} median
+              </span>
+            ) : (
+              <span
+                className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-1 text-xs font-bold text-[#15803D]"
+                title="Views-to-followers ratio"
+              >
+                <TrendingUp className="h-3.5 w-3.5" />
+                {formatRatio(post.views_to_followers_ratio)}
+              </span>
+            )}
             <time dateTime={post.posted_at} className="text-[11px] text-[#94A3B8]">
               {formatPostDate(post.posted_at)}
             </time>

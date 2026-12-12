@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { DEFAULT_FILTERS } from "@/lib/types";
+import { defaultsForMode, parseSearchIntent } from "@/lib/types";
 
 const SaveSearchSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
@@ -11,9 +11,13 @@ const SaveSearchSchema = z.object({
       maxFollowers: z.number().int().min(100).max(50_000_000).nullable().optional(),
       minViews: z.number().int().min(0).max(500_000_000).nullable().optional(),
       minRatio: z.number().min(0).max(100_000).nullable().optional(),
+      minCreatorMultiple: z.number().min(0.5).max(1_000).nullable().optional(),
+      baselinePosts: z.number().int().min(5).max(200).optional(),
       requireBookmarksGtLikes: z.boolean().optional(),
       maxAgeDays: z.number().int().min(1).max(3650).nullable().optional(),
-      sortBy: z.enum(["best", "ratio", "views", "bookmarks", "newest", "followers_asc"]).optional(),
+      sortBy: z
+        .enum(["multiple", "ratio", "best", "views", "bookmarks", "newest", "followers_asc"])
+        .optional(),
     })
     .optional(),
 });
@@ -59,17 +63,22 @@ export async function POST(request: Request) {
     );
   }
 
+  const isCreator = parseSearchIntent(parsed.data.query).mode === "creator";
+  const base = defaultsForMode(isCreator);
   const f = parsed.data.filters;
   const normalizedFilters = {
-    maxFollowers: f?.maxFollowers === undefined ? DEFAULT_FILTERS.maxFollowers : f.maxFollowers,
-    minViews: f?.minViews === undefined ? DEFAULT_FILTERS.minViews : f.minViews,
-    minRatio: f?.minRatio === undefined ? DEFAULT_FILTERS.minRatio : f.minRatio,
+    maxFollowers: f?.maxFollowers === undefined ? base.maxFollowers : f.maxFollowers,
+    minViews: f?.minViews === undefined ? base.minViews : f.minViews,
+    minRatio: f?.minRatio === undefined ? base.minRatio : f.minRatio,
+    minCreatorMultiple:
+      f?.minCreatorMultiple === undefined ? base.minCreatorMultiple : f.minCreatorMultiple,
+    baselinePosts: f?.baselinePosts ?? base.baselinePosts,
     requireBookmarksGtLikes:
       f?.requireBookmarksGtLikes === undefined
-        ? DEFAULT_FILTERS.requireBookmarksGtLikes
+        ? base.requireBookmarksGtLikes
         : f.requireBookmarksGtLikes,
-    maxAgeDays: f?.maxAgeDays === undefined ? DEFAULT_FILTERS.maxAgeDays : f.maxAgeDays,
-    sortBy: f?.sortBy ?? DEFAULT_FILTERS.sortBy,
+    maxAgeDays: f?.maxAgeDays === undefined ? base.maxAgeDays : f.maxAgeDays,
+    sortBy: f?.sortBy ?? base.sortBy,
   };
 
   const name = parsed.data.name || parsed.data.query;
