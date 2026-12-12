@@ -1,0 +1,659 @@
+import { embedTexts, toPgVector } from "./embeddings";
+import { createAdminClient } from "./supabase/server";
+import {
+  canonicalXUrl,
+  extractPostId,
+  matchesFilters,
+  normalizeHandle,
+  sanitizeAvatarUrl,
+  sanitizeMediaUrls,
+  type OutlierPost,
+  type SearchFilters,
+} from "./types";
+
+const XAI_BASE_URL = "https://api.x.ai/v1/responses";
+const DEFAULT_MODEL = process.env.XAI_MODEL || "grok-4.20-0309-non-reasoning";
+const CITATION_MARKUP = /\s*<citation\b[^>]*\/>|\s*\[\[\d+\]\]\([^)\s]*\)|<\/?citation\b[^>]*>/g;
+const CREATOR_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface RawDiscoveredPost {
+  post_id: string;
+  url: string;
+  text: string;
+  posted_at: string | null;
+  author_handle: string;
+  author_name: string | null;
+  author_avatar_url: string | null;
+  views: number | null;
+  likes: number | null;
+  bookmarks: number | null;
+  replies: number | null;
+  reposts: number | null;
+  media_urls: string[];
+}
+
+interface RawCreatorProfile {
+  handle: string;
+  name: string | null;
+  followers: number | null;
+  avatar_url: string | null;
+  bio: string | null;
+  verified: boolean | null;
+}
+
+export interface DiscoveryResult {
+  discoveredCount: number;
+  newlyStoredCount: number;
+  updatedExistingCount: number;
+  qualifyingNewPosts: OutlierPost[];
+  allStoredNewPosts: number;
+}
+
+function cleanText(raw: string): string {
+  return raw.replace(CITATION_MARKUP, "").replace(/\u0000/g, "").trim();
+}
+
+function safeInt(val: unknown): number | null {
+  if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return null;
+  return Math.round(val);
+}
+
+function parseJsonSafe<T>(text: string): T {
+  const trimmed = text.trim();
+  const candidates = [
+    trimmed,
+    trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""),
+  ];
+  const unfenced = candidates[1].replace(CITATION_MARKUP, "");
+  if (unfenced !== candidates[1]) candidates.push(unfenced);
+  const start = unfenced.search(/[{[]/);
+  const end = Math.max(unfenced.lastIndexOf("}"), unfenced.lastIndexOf("]"));
+  if (start !== -1 && end > start) candidates.push(unfenced.slice(start, end + 1));
+
+  for (const c of candidates) {
+    try {
+      return JSON.parse(c) as T;
+    } catch {
+      // try next candidate
+    }
+  }
+  throw new Error("Could not parse structured response from Grok");
+}
+
+async function callGrokResponses<T>(payload: Record<string, unknown>, timeoutMs = 95_000): Promise<T> {
+  const apiKey = process.env.XAI_API_KEY;
+  if (!apiKey) {
+    throw new Error("XAI_API_KEY is not configured on the server");
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(XAI_BASE_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+      cache: "no-store",
+    });
+
+    const raw = await res.text();
+    if (!res.ok) {
+      let message = raw.slice(0, 240);
+      try {
+        const parsed = JSON.parse(raw) as { error?: string | { message?: string } };
+        if (typeof parsed.error === "string") message = parsed.error;
+        else if (parsed.error?.message) message = parsed.error.message;
+      } catch {
+        // use raw snippet
+      }
+      throw new Error(`Grok API error (HTTP ${res.status}): ${message}`);
+    }
+
+    const data = JSON.parse(raw) as {
+      status?: string;
+      output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+    };
+
+    const messageItem = data.output?.find((item) => item.type === "message");
+    const outputText = messageItem?.content?.find((c) => c.type === "output_text")?.text;
+    if (!outputText) {
+      throw new Error(`Grok returned no text output (status: ${data.status ?? "unknown"})`);
+    }
+    return parseJsonSafe<T>(outputText);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const POSTS_JSON_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["posts"],
+  properties: {
+    posts: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "post_id",
+          "url",
+          "text",
+          "posted_at",
+          "author_handle",
+          "author_name",
+          "author_avatar_url",
+          "views",
+          "likes",
+          "bookmarks",
+          "replies",
+          "reposts",
+          "media_urls",
+        ],
+        properties: {
+          post_id: { type: "string" },
+          url: { type: "string" },
+          text: { type: "string" },
+          posted_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+          author_handle: { type: "string" },
+          author_name: { anyOf: [{ type: "string" }, { type: "null" }] },
+          author_avatar_url: { anyOf: [{ type: "string" }, { type: "null" }] },
+          views: { anyOf: [{ type: "integer" }, { type: "null" }] },
+          likes: { anyOf: [{ type: "integer" }, { type: "null" }] },
+          bookmarks: { anyOf: [{ type: "integer" }, { type: "null" }] },
+          replies: { anyOf: [{ type: "integer" }, { type: "null" }] },
+          reposts: { anyOf: [{ type: "integer" }, { type: "null" }] },
+          media_urls: { type: "array", items: { type: "string" } },
+        },
+      },
+    },
+  },
+};
+
+const PROFILES_JSON_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["profiles"],
+  properties: {
+    profiles: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["handle", "name", "followers", "avatar_url", "bio", "verified"],
+        properties: {
+          handle: { type: "string" },
+          name: { anyOf: [{ type: "string" }, { type: "null" }] },
+          followers: { anyOf: [{ type: "integer" }, { type: "null" }] },
+          avatar_url: { anyOf: [{ type: "string" }, { type: "null" }] },
+          bio: { anyOf: [{ type: "string" }, { type: "null" }] },
+          verified: { anyOf: [{ type: "boolean" }, { type: "null" }] },
+        },
+      },
+    },
+  },
+};
+
+function addDaysIso(daysOffset: number): string {
+  return new Date(Date.now() + daysOffset * 86_400_000).toISOString().slice(0, 10);
+}
+
+function buildTopicDiscoveryPrompt(
+  query: string,
+  filters: SearchFilters,
+  excludePostIds: string[],
+  excludeHandles: string[],
+  roundIndex: number,
+  fromDate: string,
+  today: string,
+): { system: string; user: string } {
+  const minViewsHint = filters.minViews ?? 10000;
+  const maxFollowersHint = filters.maxFollowers ?? 10000;
+  const bookmarkHint = filters.requireBookmarksGtLikes
+    ? "STRONGLY prioritize bookmark-heavy posts where bookmarks > likes (guides, checklists, frameworks, workflows, teardowns, step-by-step case studies, templates, swipe files, free resources)."
+    : "Look for high-engagement breakout posts with strong views and saves.";
+
+  const angleStrategies = [
+    `Round 1 focus: Run 4 parallel X searches (count=10 each) mixing:
+  1. Bookmark-magnet keyword search for "${query}" and closely related sub-topics with (guide OR checklist OR workflow OR framework OR playbook OR "case study") min_faves:40 -is:retweet -is:reply
+  2. Tactical breakdown keyword search for "${query}" sub-topics with ("here's how" OR "step by step" OR "template" OR "blueprint" OR "exact process" OR "free") min_faves:30 -is:retweet -is:reply
+  3. Higher-reach breakout search for "${query}" with min_faves:120 -is:retweet -is:reply
+  4. x_semantic_search for viral high-bookmark ${query} breakdowns, tutorials, and real results from small independent creators`,
+    `Round 2 focus (FRESH DISCOVERY — explore DIFFERENT sub-topics, niches, and smaller creators than obvious top results!): Run 4 parallel X searches (count=10 each):
+  1. Niche sub-topic / tactical angle search related to "${query}" with ("thread" OR "bookmark" OR "saved" OR "steal" OR "cheat sheet" OR "system") min_faves:25 -is:retweet -is:reply
+  2. Results / proof / teardown angle for "${query}" with ("went from" OR "in 30 days" OR "months" OR "tested" OR "analyzed" OR "mistakes") min_faves:35 -is:retweet -is:reply
+  3. Recent momentum search (sort Latest) for "${query}" min_faves:30 -is:retweet -is:reply
+  4. x_semantic_search for lesser-known independent creators sharing viral ${query} lessons, screenshots, tools, or workflows with massive bookmarks`,
+    `Round 3+ focus (DEEP FRESH DISCOVERY — dig into earlier weeks of the window and adjacent terminology for "${query}"): Run 4 parallel X searches (count=10 each):
+  1. Contrarian / myth-busting / lessons-learned angle for "${query}" with ("nobody talks about" OR "unpopular" OR "stopped doing" OR "changed everything" OR "secret") min_faves:25 -is:retweet -is:reply
+  2. Tools / prompts / resources / SOPs angle for "${query}" with ("prompt" OR "tool" OR "stack" OR "SOP" OR "script" OR "sheet") min_faves:25 -is:retweet -is:reply
+  3. Specific sub-skill terms related to "${query}" with min_faves:50 -is:retweet -is:reply
+  4. x_semantic_search for overlooked breakout ${query} posts with unusually high views and bookmarks`,
+  ];
+
+  const strategy = angleStrategies[Math.min(roundIndex, angleStrategies.length - 1)];
+  const excludedIdsNote =
+    excludePostIds.length > 0
+      ? `\nDO NOT RETURN ANY OF THESE ALREADY-DISCOVERED POST IDs (actively find NEW posts instead):\n${excludePostIds.slice(0, 60).join(", ")}`
+      : "";
+  const excludedHandlesNote =
+    excludeHandles.length > 0
+      ? `\nPrefer discovering posts from creators NOT in this already-seen list unless they have a brand-new unseen post: ${excludeHandles.slice(0, 25).map((h) => `@${h}`).join(", ")}`
+      : "";
+
+  const system = [
+    "You discover high-performing public X posts using x_keyword_search and x_semantic_search.",
+    "STRICT RULES:",
+    "1. Return ONLY real posts returned by your X search tools in this request. NEVER invent, guess, or recall any post, URL, text, timestamp, media URL, or metric.",
+    "2. Do NOT call x_user_search or x_thread_fetch in this step — spend ALL tool calls on parallel x_keyword_search and x_semantic_search calls (count=10) to gather 25 to 35 distinct, real candidate posts.",
+    "3. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool. If a number is not returned by the tool, set it to null. NEVER estimate or round.",
+    "4. Copy each post's exact text word-for-word (up to 2,000 chars). Skip link-only posts whose text is just a bare URL with no real content.",
+    "5. For media_urls, copy ONLY exact https://pbs.twimg.com/... image/thumbnail URLs returned by the tool (otherwise []). For author_avatar_url, copy ONLY exact https://pbs.twimg.com/profile_images/... URLs returned by the tool (otherwise null).",
+    `6. Target profile: posts on "${query}" (and closely related sub-topics) with >${minViewsHint.toLocaleString()} views, ideally from smaller independent creators (<${maxFollowersHint.toLocaleString()} followers, especially <5,000). ${bookmarkHint}`,
+    "7. Reject look-alike off-topic posts (e.g. a person's name or unrelated industry that happens to share a word).",
+  ].join("\n");
+
+  const user = [
+    `Today is ${today} (UTC). Find fresh, genuinely relevant, high-performing X posts about "${query}" published between ${fromDate} and ${today}.`,
+    strategy,
+    excludedIdsNote,
+    excludedHandlesNote,
+    `Return up to 30 distinct, genuine posts from your searches (prioritizing posts with views > ${minViewsHint}${filters.requireBookmarksGtLikes ? " and bookmarks > likes" : ""}). Include all real on-topic candidates you retrieved with exact transcribed metrics.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  return { system, user };
+}
+
+function buildCreatorDiscoveryPrompt(
+  handle: string,
+  excludePostIds: string[],
+  fromDate: string,
+  today: string,
+): { system: string; user: string } {
+  const excludedIdsNote =
+    excludePostIds.length > 0
+      ? `\nDO NOT RETURN THESE ALREADY-STORED POST IDs (find OTHER posts by @${handle}):\n${excludePostIds.slice(0, 60).join(", ")}`
+      : "";
+
+  const system = [
+    "You retrieve public X posts from a specific creator using x_keyword_search.",
+    "STRICT RULES:",
+    "1. Return ONLY real posts returned by your X search tools in this request. NEVER invent any post, URL, text, timestamp, or metric.",
+    "2. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown.",
+    "3. Copy exact text word-for-word and exact pbs.twimg.com media/avatar URLs if shown.",
+    "4. Do NOT call x_user_search in this step — focus tool calls on searching posts from this handle across Top and Latest sort orders.",
+  ].join("\n");
+
+  const user = [
+    `Today is ${today} (UTC). Find public original X posts authored by @${handle} published between ${fromDate} and ${today}.`,
+    `Run 2-3 parallel x_keyword_search calls with count=10:`,
+    `1. from:${handle} -is:retweet -is:reply (sort Top)`,
+    `2. from:${handle} -is:retweet -is:reply min_faves:20 (sort Top)`,
+    `3. from:${handle} -is:retweet -is:reply (sort Latest)`,
+    excludedIdsNote,
+    `Return all distinct original posts authored by @${handle} that you retrieved, with exact metrics.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  return { system, user };
+}
+
+async function lookupCreatorProfiles(handles: string[]): Promise<Map<string, RawCreatorProfile>> {
+  const result = new Map<string, RawCreatorProfile>();
+  if (handles.length === 0) return result;
+
+  const admin = createAdminClient();
+  const normalized = [...new Set(handles.map((h) => h.toLowerCase()))];
+
+  // Check cached creator profiles first (fresh within 24h)
+  const { data: cached } = await admin
+    .from("outliers_creators")
+    .select("handle, display_name, avatar_url, followers_count, bio, verified, updated_at")
+    .in("handle", normalized);
+
+  const now = Date.now();
+  const missing: string[] = [];
+  const cachedSet = new Set<string>();
+
+  for (const row of cached ?? []) {
+    const updatedMs = Date.parse(row.updated_at);
+    if (Number.isFinite(updatedMs) && now - updatedMs < CREATOR_CACHE_TTL_MS) {
+      cachedSet.add(row.handle.toLowerCase());
+      result.set(row.handle.toLowerCase(), {
+        handle: row.handle.toLowerCase(),
+        name: row.display_name,
+        followers: row.followers_count,
+        avatar_url: row.avatar_url,
+        bio: row.bio,
+        verified: row.verified,
+      });
+    }
+  }
+
+  for (const h of normalized) {
+    if (!cachedSet.has(h)) missing.push(h);
+  }
+
+  if (missing.length === 0) return result;
+
+  // Batch look up missing handles in chunks of up to 16 per Grok call
+  const chunks: string[][] = [];
+  for (let i = 0; i < missing.length; i += 16) {
+    chunks.push(missing.slice(i, i + 16));
+  }
+
+  const fetchedBatches = await Promise.all(
+    chunks.map(async (batch) => {
+      try {
+        const res = await callGrokResponses<{ profiles: RawCreatorProfile[] }>(
+          {
+            model: DEFAULT_MODEL,
+            tools: [
+              {
+                type: "x_search",
+                enable_image_understanding: false,
+                enable_video_understanding: false,
+              },
+            ],
+            tool_choice: "auto",
+            max_turns: 4,
+            temperature: 0.2,
+            max_output_tokens: 8000,
+            text: {
+              format: {
+                type: "json_schema",
+                name: "creator_profiles",
+                schema: PROFILES_JSON_SCHEMA,
+              },
+            },
+            input: [
+              {
+                role: "system",
+                content:
+                  "Look up each requested X handle using x_user_search in parallel and transcribe exact followers_count (plain integer), display name, bio, verified boolean, and exact https://pbs.twimg.com/profile_images/... avatar URL. NEVER invent or guess follower counts; set followers to null if the user was not found.",
+              },
+              {
+                role: "user",
+                content: `Look up every one of these X accounts with x_user_search (count=1 each) and return their exact follower counts and profile info:\n${batch.map((h) => `@${h}`).join("\n")}`,
+              },
+            ],
+          },
+          60_000,
+        );
+        return res.profiles ?? [];
+      } catch (err) {
+        console.error("Creator lookup batch error:", err);
+        return [];
+      }
+    }),
+  );
+
+  const toUpsert: Array<{
+    handle: string;
+    display_name: string | null;
+    avatar_url: string | null;
+    followers_count: number;
+    bio: string | null;
+    verified: boolean;
+    updated_at: string;
+  }> = [];
+
+  for (const prof of fetchedBatches.flat()) {
+    const h = normalizeHandle(prof.handle);
+    const followers = safeInt(prof.followers);
+    if (!h || followers === null) continue;
+    const avatar = sanitizeAvatarUrl(prof.avatar_url);
+    const name = prof.name ? cleanText(prof.name).slice(0, 120) : null;
+    const bio = prof.bio ? cleanText(prof.bio).slice(0, 500) : null;
+    const entry: RawCreatorProfile = {
+      handle: h,
+      name,
+      followers,
+      avatar_url: avatar,
+      bio,
+      verified: prof.verified === true,
+    };
+    result.set(h, entry);
+    toUpsert.push({
+      handle: h,
+      display_name: name,
+      avatar_url: avatar,
+      followers_count: followers,
+      bio,
+      verified: prof.verified === true,
+      updated_at: new Date().toISOString(),
+    });
+  }
+
+  if (toUpsert.length > 0) {
+    // Deduplicate by handle before upsert
+    const deduped = Array.from(new Map(toUpsert.map((row) => [row.handle, row])).values());
+    await admin.from("outliers_creators").upsert(deduped, { onConflict: "handle" });
+  }
+
+  return result;
+}
+
+export async function discoverOutliersWithGrok(params: {
+  query: string;
+  creatorHandle: string | null;
+  filters: SearchFilters;
+  excludePostIds: string[];
+  excludeHandles?: string[];
+  roundIndex?: number;
+}): Promise<DiscoveryResult> {
+  const { query, creatorHandle, filters, excludePostIds, excludeHandles = [], roundIndex = 0 } = params;
+  const maxAgeDays = filters.maxAgeDays ?? 90;
+  const today = addDaysIso(0);
+  const fromDate = addDaysIso(-maxAgeDays);
+  const toDateExclusive = addDaysIso(1);
+
+  const prompt = creatorHandle
+    ? buildCreatorDiscoveryPrompt(creatorHandle, excludePostIds, fromDate, today)
+    : buildTopicDiscoveryPrompt(query, filters, excludePostIds, excludeHandles, roundIndex, fromDate, today);
+
+  // Step A: Discover real posts via Grok x_search (never set allowed_x_handles on tool)
+  const stepA = await callGrokResponses<{ posts: RawDiscoveredPost[] }>({
+    model: DEFAULT_MODEL,
+    tools: [
+      {
+        type: "x_search",
+        from_date: fromDate,
+        to_date: toDateExclusive,
+        enable_image_understanding: false,
+        enable_video_understanding: false,
+      },
+    ],
+    tool_choice: "auto",
+    max_turns: 5,
+    temperature: 0.7,
+    top_p: 0.95,
+    max_output_tokens: 24000,
+    text: {
+      format: {
+        type: "json_schema",
+        name: "discovered_posts",
+        schema: POSTS_JSON_SCHEMA,
+      },
+    },
+    input: [
+      { role: "system", content: prompt.system },
+      { role: "user", content: prompt.user },
+    ],
+  });
+
+  // Clean, validate, and deduplicate raw posts returned by Step A
+  const seenInBatch = new Set<string>();
+  const validCandidates: Array<{
+    x_post_id: string;
+    x_url: string;
+    author_handle: string;
+    author_name: string | null;
+    author_avatar_url: string | null;
+    post_text: string;
+    media_urls: string[];
+    posted_at: string;
+    views: number | null;
+    likes: number | null;
+    bookmarks: number | null;
+    replies: number | null;
+    reposts: number | null;
+  }> = [];
+
+  for (const raw of stepA.posts ?? []) {
+    const postId = extractPostId(raw.post_id, raw.url);
+    const handle = normalizeHandle(raw.author_handle);
+    if (!postId || !handle) continue;
+    if (creatorHandle && handle !== creatorHandle.toLowerCase()) continue;
+    if (seenInBatch.has(postId)) continue;
+
+    const text = cleanText(raw.text ?? "");
+    if (text.length < 12) continue;
+    // Skip bare URL-only stubs (e.g. X article links with no text body)
+    if (/^https?:\/\/\S+$/.test(text)) continue;
+
+    const parsedDate = raw.posted_at ? Date.parse(raw.posted_at) : NaN;
+    if (!Number.isFinite(parsedDate)) continue;
+    const postedIso = new Date(parsedDate).toISOString();
+
+    seenInBatch.add(postId);
+    validCandidates.push({
+      x_post_id: postId,
+      x_url: canonicalXUrl(handle, postId),
+      author_handle: handle,
+      author_name: raw.author_name ? cleanText(raw.author_name).slice(0, 120) : null,
+      author_avatar_url: sanitizeAvatarUrl(raw.author_avatar_url),
+      post_text: text.slice(0, 4000),
+      media_urls: sanitizeMediaUrls(raw.media_urls),
+      posted_at: postedIso,
+      views: safeInt(raw.views),
+      likes: safeInt(raw.likes),
+      bookmarks: safeInt(raw.bookmarks),
+      replies: safeInt(raw.replies),
+      reposts: safeInt(raw.reposts),
+    });
+  }
+
+  if (validCandidates.length === 0) {
+    return {
+      discoveredCount: 0,
+      newlyStoredCount: 0,
+      updatedExistingCount: 0,
+      qualifyingNewPosts: [],
+      allStoredNewPosts: 0,
+    };
+  }
+
+  // Check which post IDs already exist in outliers_posts BEFORE spending follower lookups & embeddings
+  const admin = createAdminClient();
+  const candidateIds = validCandidates.map((c) => c.x_post_id);
+  const { data: existingRows } = await admin
+    .from("outliers_posts")
+    .select("x_post_id, author_followers, embedding")
+    .in("x_post_id", candidateIds);
+
+  const existingIdSet = new Set((existingRows ?? []).map((r) => r.x_post_id));
+
+  // Look up follower counts for ALL candidate handles (uses 24h DB cache first, then batched x_user_search!)
+  const handlesToLookup = [...new Set(validCandidates.map((c) => c.author_handle))];
+  const profileMap = await lookupCreatorProfiles(handlesToLookup);
+
+  // Separate truly new posts vs existing posts (we refresh metrics on existing posts if they reappeared, but count them accurately!)
+  const newCandidates = validCandidates.filter((c) => !existingIdSet.has(c.x_post_id));
+  const existingCandidates = validCandidates.filter((c) => existingIdSet.has(c.x_post_id));
+
+  // Generate 384-dim semantic embeddings for all new candidates via outliers-embed Edge Function
+  let newEmbeddings: number[][] = [];
+  if (newCandidates.length > 0) {
+    try {
+      newEmbeddings = await embedTexts(newCandidates.map((c) => c.post_text));
+    } catch (err) {
+      console.error("Embedding generation error for discovered posts:", err);
+      newEmbeddings = [];
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const rowsToInsert = newCandidates.map((c, idx) => {
+    const prof = profileMap.get(c.author_handle);
+    return {
+      x_post_id: c.x_post_id,
+      x_url: c.x_url,
+      author_handle: c.author_handle,
+      author_name: prof?.name ?? c.author_name,
+      author_avatar_url: prof?.avatar_url ?? c.author_avatar_url,
+      author_followers: prof?.followers ?? null,
+      post_text: c.post_text,
+      media_urls: c.media_urls,
+      posted_at: c.posted_at,
+      views: c.views,
+      likes: c.likes,
+      bookmarks: c.bookmarks,
+      replies: c.replies,
+      reposts: c.reposts,
+      embedding: newEmbeddings[idx] ? toPgVector(newEmbeddings[idx]) : null,
+      discovered_at: nowIso,
+      metrics_updated_at: nowIso,
+    };
+  });
+
+  let storedNewRows: OutlierPost[] = [];
+  if (rowsToInsert.length > 0) {
+    const { data: inserted, error: insertError } = await admin
+      .from("outliers_posts")
+      .upsert(rowsToInsert, { onConflict: "x_post_id", ignoreDuplicates: false })
+      .select(
+        "id, x_post_id, x_url, author_handle, author_name, author_avatar_url, author_followers, post_text, media_urls, posted_at, views, likes, bookmarks, replies, reposts, views_to_followers_ratio, discovered_at",
+      );
+
+    if (insertError) {
+      console.error("Error storing discovered posts:", insertError);
+      throw new Error(`Failed to store discovered posts: ${insertError.message}`);
+    }
+    storedNewRows = (inserted ?? []).map((row) => ({
+      ...row,
+      media_urls: Array.isArray(row.media_urls) ? (row.media_urls as string[]) : [],
+      is_new: true,
+    }));
+  }
+
+  // Opportunistically refresh fresh metrics on any existing candidates that reappeared
+  if (existingCandidates.length > 0) {
+    await Promise.all(
+      existingCandidates.map((c) => {
+        const prof = profileMap.get(c.author_handle);
+        return admin
+          .from("outliers_posts")
+          .update({
+            views: c.views,
+            likes: c.likes,
+            bookmarks: c.bookmarks,
+            replies: c.replies,
+            reposts: c.reposts,
+            author_followers: prof?.followers ?? undefined,
+            author_avatar_url: prof?.avatar_url ?? c.author_avatar_url ?? undefined,
+            metrics_updated_at: nowIso,
+          })
+          .eq("x_post_id", c.x_post_id);
+      }),
+    );
+  }
+
+  const qualifyingNewPosts = storedNewRows.filter((post) => matchesFilters(post, filters));
+
+  return {
+    discoveredCount: validCandidates.length,
+    newlyStoredCount: storedNewRows.length,
+    updatedExistingCount: existingCandidates.length,
+    qualifyingNewPosts,
+    allStoredNewPosts: storedNewRows.length,
+  };
+}

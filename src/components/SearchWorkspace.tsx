@@ -1,0 +1,960 @@
+"use client";
+
+import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  AtSign,
+  BookmarkCheck,
+  Check,
+  Database,
+  Loader2,
+  RotateCcw,
+  Save,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { BrandLogo } from "./BrandLogo";
+import { PostCard } from "./PostCard";
+import {
+  DEFAULT_FILTERS,
+  describeFiltersSummary,
+  parseSearchIntent,
+  type OutlierPost,
+  type SavedCollection,
+  type SearchFilters,
+  type SortOption,
+} from "@/lib/types";
+
+const EXAMPLE_SEARCHES = [
+  { label: "SEO", query: "SEO" },
+  { label: "fitness", query: "fitness" },
+  { label: "artificial intelligence", query: "artificial intelligence" },
+  { label: "real estate", query: "real estate" },
+];
+
+function parseOptionalInt(raw: string | null, fallback: number | null): number | null {
+  if (raw === null) return fallback;
+  if (raw === "any" || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
+}
+
+function parseOptionalFloat(raw: string | null, fallback: number | null): number | null {
+  if (raw === null) return fallback;
+  if (raw === "any" || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function filtersFromParams(params: URLSearchParams): SearchFilters {
+  const sortRaw = params.get("sortBy");
+  const validSorts: SortOption[] = ["best", "ratio", "views", "bookmarks", "newest", "followers_asc"];
+  const sortBy = validSorts.includes(sortRaw as SortOption)
+    ? (sortRaw as SortOption)
+    : DEFAULT_FILTERS.sortBy;
+
+  const bmParam = params.get("bmGtLikes");
+  return {
+    maxFollowers: parseOptionalInt(params.get("maxFollowers"), DEFAULT_FILTERS.maxFollowers),
+    minViews: parseOptionalInt(params.get("minViews"), DEFAULT_FILTERS.minViews),
+    minRatio: parseOptionalFloat(params.get("minRatio"), DEFAULT_FILTERS.minRatio),
+    requireBookmarksGtLikes: bmParam === null ? DEFAULT_FILTERS.requireBookmarksGtLikes : bmParam === "1",
+    maxAgeDays: parseOptionalInt(params.get("maxAgeDays"), DEFAULT_FILTERS.maxAgeDays),
+    sortBy,
+  };
+}
+
+function buildSearchUrl(query: string, filters: SearchFilters, forceCreator: boolean): string {
+  const sp = new URLSearchParams();
+  if (query.trim()) sp.set("q", query.trim());
+  if (forceCreator) sp.set("creator", "1");
+  sp.set("maxFollowers", filters.maxFollowers === null ? "any" : String(filters.maxFollowers));
+  sp.set("minViews", filters.minViews === null ? "any" : String(filters.minViews));
+  sp.set("minRatio", filters.minRatio === null ? "any" : String(filters.minRatio));
+  sp.set("bmGtLikes", filters.requireBookmarksGtLikes ? "1" : "0");
+  sp.set("maxAgeDays", filters.maxAgeDays === null ? "any" : String(filters.maxAgeDays));
+  sp.set("sortBy", filters.sortBy);
+  return `/search?${sp.toString()}`;
+}
+
+export function SearchWorkspace() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const initialQuery = searchParams.get("q") ?? "";
+  const initialCreator = searchParams.get("creator") === "1";
+  const initialFilters = useMemo(() => filtersFromParams(searchParams), [searchParams]);
+
+  const [inputValue, setInputValue] = useState(initialQuery);
+  const [activeQuery, setActiveQuery] = useState(initialQuery);
+  const [forceCreator, setForceCreator] = useState(initialCreator);
+  const [filters, setFilters] = useState<SearchFilters>(initialFilters);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  const [posts, setPosts] = useState<OutlierPost[]>([]);
+  const [existingIds, setExistingIds] = useState<string[]>([]);
+  const [totalLibraryPosts, setTotalLibraryPosts] = useState<number | null>(null);
+  const [activeMode, setActiveMode] = useState<"creator" | "topic">("topic");
+  const [activeHandle, setActiveHandle] = useState<string | null>(null);
+
+  const [hasSearched, setHasSearched] = useState(Boolean(initialQuery.trim()));
+  const [searchingDb, setSearchingDb] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [roundByQuery, setRoundByQuery] = useState<Record<string, number>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [discoveryBanner, setDiscoveryBanner] = useState<{
+    qualifyingNewCount: number;
+    newlyStoredCount: number;
+    discoveredCount: number;
+  } | null>(null);
+
+  // Saved posts & collections state
+  const [savedPostIds, setSavedPostIds] = useState<Set<string>>(new Set());
+  const [postCollections, setPostCollections] = useState<Record<string, string[]>>({});
+  const [collections, setCollections] = useState<SavedCollection[]>([]);
+
+  // Save search feedback
+  const [savingSearch, setSavingSearch] = useState(false);
+  const [savedSearchDone, setSavedSearchDone] = useState(false);
+
+  const lastAutoSearchedKey = useRef<string>("");
+
+  // Load user's saved posts & collections once on mount
+  const loadUserLibrary = useCallback(async () => {
+    try {
+      const [savedRes, colRes] = await Promise.all([fetch("/api/saved"), fetch("/api/collections")]);
+      if (savedRes.ok) {
+        const data = (await savedRes.json()) as {
+          items?: Array<{ post_id: string; collection_ids: string[] }>;
+        };
+        const ids = new Set<string>();
+        const colMap: Record<string, string[]> = {};
+        for (const item of data.items ?? []) {
+          ids.add(item.post_id);
+          colMap[item.post_id] = item.collection_ids ?? [];
+        }
+        setSavedPostIds(ids);
+        setPostCollections(colMap);
+      }
+      if (colRes.ok) {
+        const data = (await colRes.json()) as { collections?: SavedCollection[] };
+        setCollections(data.collections ?? []);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadUserLibrary();
+  }, [loadUserLibrary]);
+
+  const runDatabaseSearch = useCallback(
+    async (queryToRun: string, filtersToUse: SearchFilters, creatorFlag: boolean, updateUrl = true) => {
+      const trimmed = queryToRun.trim();
+      if (!trimmed) {
+        setHasSearched(false);
+        setPosts([]);
+        setActiveQuery("");
+        setDiscoveryBanner(null);
+        setError(null);
+        if (updateUrl) router.replace("/search", { scroll: false });
+        return;
+      }
+
+      setHasSearched(true);
+      setActiveQuery(trimmed);
+      setSearchingDb(true);
+      setError(null);
+      setDiscoveryBanner(null);
+      setSavedSearchDone(false);
+
+      if (updateUrl) {
+        router.replace(buildSearchUrl(trimmed, filtersToUse, creatorFlag), { scroll: false });
+      }
+
+      try {
+        const res = await fetch("/api/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: trimmed,
+            forceCreator: creatorFlag,
+            filters: filtersToUse,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Search failed");
+        }
+        setPosts(data.posts ?? []);
+        setExistingIds(data.existingTopicPostIds ?? []);
+        setTotalLibraryPosts(typeof data.totalLibraryPosts === "number" ? data.totalLibraryPosts : null);
+        setActiveMode(data.mode === "creator" ? "creator" : "topic");
+        setActiveHandle(data.creatorHandle ?? null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not search the database.");
+      } finally {
+        setSearchingDb(false);
+      }
+    },
+    [router],
+  );
+
+  // Sync with URL query parameters (e.g. clicking a Saved Search or landing with ?q=SEO)
+  useEffect(() => {
+    const q = searchParams.get("q") ?? "";
+    const creator = searchParams.get("creator") === "1";
+    const parsedFilters = filtersFromParams(searchParams);
+    const key = `${q}|${creator}|${JSON.stringify(parsedFilters)}`;
+    if (q.trim() && key !== lastAutoSearchedKey.current) {
+      lastAutoSearchedKey.current = key;
+      setInputValue(q);
+      setForceCreator(creator);
+      setFilters(parsedFilters);
+      void runDatabaseSearch(q, parsedFilters, creator, false);
+    }
+  }, [searchParams, runDatabaseSearch]);
+
+  function handleFormSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = inputValue.trim();
+    if (!trimmed) return;
+    const intent = parseSearchIntent(trimmed);
+    const useCreator = forceCreator || intent.mode === "creator";
+    const nextKey = `${trimmed}|${useCreator}|${JSON.stringify(filters)}`;
+    lastAutoSearchedKey.current = nextKey;
+    void runDatabaseSearch(trimmed, filters, useCreator, true);
+  }
+
+  function handleExampleClick(query: string) {
+    setInputValue(query);
+    setForceCreator(false);
+    const nextKey = `${query}|false|${JSON.stringify(filters)}`;
+    lastAutoSearchedKey.current = nextKey;
+    void runDatabaseSearch(query, filters, false, true);
+  }
+
+  function handleSearchCreator(handle: string) {
+    const clean = `@${handle.replace(/^@+/, "")}`;
+    setInputValue(clean);
+    setForceCreator(true);
+    const nextKey = `${clean}|true|${JSON.stringify(filters)}`;
+    lastAutoSearchedKey.current = nextKey;
+    void runDatabaseSearch(clean, filters, true, true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function applyFilterChange(patch: Partial<SearchFilters>) {
+    const next = { ...filters, ...patch };
+    setFilters(next);
+    if (activeQuery.trim()) {
+      const nextKey = `${activeQuery}|${forceCreator}|${JSON.stringify(next)}`;
+      lastAutoSearchedKey.current = nextKey;
+      void runDatabaseSearch(activeQuery, next, forceCreator, true);
+    }
+  }
+
+  function resetFilters() {
+    setFilters(DEFAULT_FILTERS);
+    if (activeQuery.trim()) {
+      const nextKey = `${activeQuery}|${forceCreator}|${JSON.stringify(DEFAULT_FILTERS)}`;
+      lastAutoSearchedKey.current = nextKey;
+      void runDatabaseSearch(activeQuery, DEFAULT_FILTERS, forceCreator, true);
+    }
+  }
+
+  async function handleFindMoreOutliers() {
+    if (!activeQuery.trim() || discovering) return;
+    setDiscovering(true);
+    setError(null);
+    setDiscoveryBanner(null);
+
+    const queryKey = `${activeQuery.trim().toLowerCase()}|${forceCreator}`;
+    const currentRound = roundByQuery[queryKey] ?? 0;
+
+    try {
+      const res = await fetch("/api/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: activeQuery.trim(),
+          forceCreator,
+          filters,
+          excludePostIds: existingIds,
+          excludeHandles: Array.from(new Set(posts.map((p) => p.author_handle))),
+          roundIndex: currentRound,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Live X discovery failed");
+      }
+
+      setPosts(data.posts ?? []);
+      setExistingIds(data.existingTopicPostIds ?? existingIds);
+      if (typeof data.totalLibraryPosts === "number") {
+        setTotalLibraryPosts(data.totalLibraryPosts);
+      }
+      setRoundByQuery((prev) => ({ ...prev, [queryKey]: currentRound + 1 }));
+      if (data.discovery) {
+        setDiscoveryBanner(data.discovery);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not discover more outliers right now.");
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
+  async function handleSaveSearch() {
+    if (!activeQuery.trim() || savingSearch) return;
+    setSavingSearch(true);
+    setError(null);
+    try {
+      const label = forceCreator && !activeQuery.startsWith("@") ? `@${activeQuery}` : activeQuery;
+      const res = await fetch("/api/saved-searches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: label,
+          query: label,
+          filters,
+        }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || "Could not save search");
+      }
+      setSavedSearchDone(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save search.");
+    } finally {
+      setSavingSearch(false);
+    }
+  }
+
+  async function handleToggleSave(post: OutlierPost) {
+    const currentlySaved = savedPostIds.has(post.id);
+    if (currentlySaved) {
+      const res = await fetch("/api/saved", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ postId: post.id }),
+      });
+      if (res.ok) {
+        setSavedPostIds((prev) => {
+          const next = new Set(prev);
+          next.delete(post.id);
+          return next;
+        });
+        setPostCollections((prev) => {
+          const copy = { ...prev };
+          delete copy[post.id];
+          return copy;
+        });
+      }
+    } else {
+      const res = await fetch("/api/saved", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ postId: post.id }),
+      });
+      if (res.ok) {
+        setSavedPostIds((prev) => new Set(prev).add(post.id));
+      }
+    }
+  }
+
+  async function handleToggleCollection(post: OutlierPost, collectionId: string, currentlyIn: boolean) {
+    const res = await fetch(`/api/collections/${collectionId}/posts`, {
+      method: currentlyIn ? "DELETE" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ postId: post.id }),
+    });
+    if (res.ok) {
+      if (!currentlyIn) {
+        setSavedPostIds((prev) => new Set(prev).add(post.id));
+      }
+      setPostCollections((prev) => {
+        const current = prev[post.id] ?? [];
+        const updated = currentlyIn
+          ? current.filter((id) => id !== collectionId)
+          : Array.from(new Set([...current, collectionId]));
+        return { ...prev, [post.id]: updated };
+      });
+    }
+  }
+
+  async function handleCreateCollectionAndAdd(post: OutlierPost, name: string) {
+    const createRes = await fetch("/api/collections", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    if (!createRes.ok) return;
+    const { collection } = (await createRes.json()) as { collection: SavedCollection };
+    setCollections((prev) => [collection, ...prev]);
+    await handleToggleCollection(post, collection.id, false);
+  }
+
+  const filterChips = describeFiltersSummary(filters);
+  const isCustomFilters =
+    filters.maxFollowers !== DEFAULT_FILTERS.maxFollowers ||
+    filters.minViews !== DEFAULT_FILTERS.minViews ||
+    filters.minRatio !== DEFAULT_FILTERS.minRatio ||
+    filters.requireBookmarksGtLikes !== DEFAULT_FILTERS.requireBookmarksGtLikes ||
+    filters.maxAgeDays !== DEFAULT_FILTERS.maxAgeDays;
+
+  const filterPanel = (
+    <div className="mt-4 rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-card sm:p-5">
+      <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E5E7EB]">
+        <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+          Outlier Qualification Filters
+        </span>
+        {isCustomFilters && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#8A12DC] hover:text-[#6E0DB1] cursor-pointer"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Reset to defaults
+          </button>
+        )}
+      </div>
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        {/* Max Followers */}
+        <div>
+          <label htmlFor="filter-max-followers" className="block text-xs font-semibold text-[#0F172A]">
+            Max Followers
+          </label>
+          <select
+            id="filter-max-followers"
+            value={filters.maxFollowers === null ? "any" : String(filters.maxFollowers)}
+            onChange={(e) =>
+              applyFilterChange({
+                maxFollowers: e.target.value === "any" ? null : Number(e.target.value),
+              })
+            }
+            className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+          >
+            <option value="2500">Under 2,500</option>
+            <option value="5000">Under 5,000</option>
+            <option value="10000">Under 10,000 (default)</option>
+            <option value="25000">Under 25,000</option>
+            <option value="50000">Under 50,000</option>
+            <option value="100000">Under 100,000</option>
+            <option value="any">Any follower count</option>
+          </select>
+        </div>
+
+        {/* Min Views */}
+        <div>
+          <label htmlFor="filter-min-views" className="block text-xs font-semibold text-[#0F172A]">
+            Minimum Views
+          </label>
+          <select
+            id="filter-min-views"
+            value={filters.minViews === null ? "any" : String(filters.minViews)}
+            onChange={(e) =>
+              applyFilterChange({
+                minViews: e.target.value === "any" ? null : Number(e.target.value),
+              })
+            }
+            className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+          >
+            <option value="any">Any views</option>
+            <option value="5000">Over 5,000</option>
+            <option value="10000">Over 10,000 (default)</option>
+            <option value="25000">Over 25,000</option>
+            <option value="50000">Over 50,000</option>
+            <option value="100000">Over 100,000</option>
+            <option value="250000">Over 250,000</option>
+          </select>
+        </div>
+
+        {/* Min Views-to-Followers Ratio */}
+        <div>
+          <label htmlFor="filter-min-ratio" className="block text-xs font-semibold text-[#0F172A]">
+            Min Views : Followers
+          </label>
+          <select
+            id="filter-min-ratio"
+            value={filters.minRatio === null ? "any" : String(filters.minRatio)}
+            onChange={(e) =>
+              applyFilterChange({
+                minRatio: e.target.value === "any" ? null : Number(e.target.value),
+              })
+            }
+            className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+          >
+            <option value="any">Any ratio</option>
+            <option value="5">Over 5:1</option>
+            <option value="10">Over 10:1</option>
+            <option value="20">Over 20:1 (default)</option>
+            <option value="30">Over 30:1</option>
+            <option value="50">Over 50:1</option>
+            <option value="100">Over 100:1</option>
+          </select>
+        </div>
+
+        {/* Published Within */}
+        <div>
+          <label htmlFor="filter-max-age" className="block text-xs font-semibold text-[#0F172A]">
+            Published Within
+          </label>
+          <select
+            id="filter-max-age"
+            value={filters.maxAgeDays === null ? "any" : String(filters.maxAgeDays)}
+            onChange={(e) =>
+              applyFilterChange({
+                maxAgeDays: e.target.value === "any" ? null : Number(e.target.value),
+              })
+            }
+            className="mt-1.5 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+          >
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days (default)</option>
+            <option value="180">Last 180 days</option>
+            <option value="365">Last 12 months</option>
+            <option value="any">Any time</option>
+          </select>
+        </div>
+
+        {/* Bookmarks > Likes */}
+        <div className="flex flex-col justify-between">
+          <span className="block text-xs font-semibold text-[#0F172A]">Save Signal</span>
+          <label className="mt-1.5 flex h-9 cursor-pointer items-center justify-between rounded-lg border border-[#E5E7EB] bg-[#F7F7FB] px-3">
+            <span className="text-xs font-medium text-[#0F172A]">Bookmarks &gt; Likes</span>
+            <input
+              type="checkbox"
+              checked={filters.requireBookmarksGtLikes}
+              onChange={(e) => applyFilterChange({ requireBookmarksGtLikes: e.target.checked })}
+              className="h-4 w-4 accent-[#8A12DC] cursor-pointer"
+            />
+          </label>
+        </div>
+      </div>
+    </div>
+  );
+
+  // =========================================================================
+  // INITIAL GOOGLE-SIMPLE HOME STATE (before any search is run)
+  // =========================================================================
+  if (!hasSearched) {
+    return (
+      <div className="mx-auto flex min-h-[calc(100vh-53px)] max-w-3xl flex-col items-center justify-center px-4 py-12 sm:px-6">
+        <BrandLogo size="lg" href="" />
+        <p className="mt-3 text-center text-sm text-[#64748B]">
+          Discover breakout X posts from smaller creators. Enter a keyword, topic, industry, or{" "}
+          <span className="font-semibold text-[#0F172A]">@username</span>.
+        </p>
+
+        <form onSubmit={handleFormSubmit} className="mt-7 w-full">
+          <div className="shadow-pop flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white p-1.5 pl-5 transition focus-within:border-[#8A12DC] focus-within:ring-4 focus-within:ring-[#E9D5FF]/70">
+            <Search className="h-5 w-5 shrink-0 text-[#94A3B8]" />
+            <input
+              type="text"
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              placeholder="Search SEO, fitness, artificial intelligence, real estate, or @creator..."
+              aria-label="Search keyword, topic, industry, or X username"
+              autoFocus
+              className="h-11 min-w-0 flex-1 bg-transparent text-[15px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none"
+            />
+            {inputValue && (
+              <button
+                type="button"
+                onClick={() => setInputValue("")}
+                className="rounded-full p-1.5 text-[#94A3B8] hover:bg-[#F7F7FB] hover:text-[#0F172A] cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={!inputValue.trim()}
+              className="shadow-glow inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-[#8A12DC] px-6 text-sm font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-50 cursor-pointer"
+            >
+              Search
+            </button>
+          </div>
+        </form>
+
+        {/* Example Search Chips */}
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+          <span className="text-xs text-[#94A3B8]">Try:</span>
+          {EXAMPLE_SEARCHES.map((ex) => (
+            <button
+              key={ex.query}
+              type="button"
+              onClick={() => handleExampleClick(ex.query)}
+              className="rounded-full border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#475569] transition hover:border-[#8A12DC] hover:text-[#8A12DC] cursor-pointer"
+            >
+              {ex.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setForceCreator((prev) => !prev);
+              if (!inputValue.startsWith("@")) setInputValue("@");
+            }}
+            className={`inline-flex items-center gap-1 rounded-full border px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+              forceCreator
+                ? "border-[#8A12DC] bg-[#F3E8FF] text-[#8A12DC]"
+                : "border-[#E5E7EB] bg-white text-[#475569] hover:border-[#8A12DC] hover:text-[#8A12DC]"
+            }`}
+          >
+            <AtSign className="h-3 w-3" />
+            Creator search
+          </button>
+        </div>
+
+        {/* Compact Active Default Filters Bar */}
+        <div className="mt-8 w-full">
+          <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-[#64748B]">
+            {filterChips.map((chip) => (
+              <span
+                key={chip}
+                className="rounded-full border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569]"
+              >
+                {chip}
+              </span>
+            ))}
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-full bg-[#F3E8FF] px-3 py-1 text-[11px] font-semibold text-[#8A12DC] hover:bg-[#E9D5FF] cursor-pointer"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              {filtersOpen ? "Hide filters" : "Adjust filters"}
+            </button>
+          </div>
+          {filtersOpen && filterPanel}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // SEARCH RESULTS STATE
+  // =========================================================================
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+      {/* Compact Top Search Bar */}
+      <form onSubmit={handleFormSubmit} className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-[#E5E7EB] bg-white p-1.5 pl-4 shadow-card transition focus-within:border-[#8A12DC] focus-within:ring-2 focus-within:ring-[#E9D5FF]">
+          <Search className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+          <input
+            type="text"
+            value={inputValue}
+            onChange={(e) => {
+              const val = e.target.value;
+              setInputValue(val);
+              if (!val.startsWith("@") && forceCreator && val.includes(" ")) {
+                setForceCreator(false);
+              }
+            }}
+            placeholder="Search keyword, topic, industry, or @username..."
+            aria-label="Search keyword, topic, industry, or X username"
+            className="h-9 min-w-0 flex-1 bg-transparent text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => setForceCreator((prev) => !prev)}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+              forceCreator || parseSearchIntent(inputValue).mode === "creator"
+                ? "bg-[#F3E8FF] text-[#8A12DC]"
+                : "text-[#64748B] hover:bg-[#F7F7FB]"
+            }`}
+            title="Toggle creator handle search"
+          >
+            <AtSign className="h-3 w-3" />
+            <span className="hidden sm:inline">Creator</span>
+          </button>
+          <button
+            type="submit"
+            disabled={!inputValue.trim() || searchingDb}
+            className="inline-flex h-9 shrink-0 items-center justify-center rounded-full bg-[#8A12DC] px-5 text-xs font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-50 cursor-pointer"
+          >
+            {searchingDb ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
+          </button>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setFiltersOpen((prev) => !prev)}
+            className={`inline-flex h-11 items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition cursor-pointer ${
+              filtersOpen || isCustomFilters
+                ? "border-[#8A12DC] bg-[#F3E8FF] text-[#8A12DC]"
+                : "border-[#E5E7EB] bg-white text-[#0F172A] hover:border-[#D1D5DB]"
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Filters
+            {isCustomFilters && <span className="h-1.5 w-1.5 rounded-full bg-[#8A12DC]" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSaveSearch}
+            disabled={savingSearch || savedSearchDone}
+            className={`inline-flex h-11 items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition cursor-pointer ${
+              savedSearchDone
+                ? "border-[#DCFCE7] bg-[#DCFCE7] text-[#15803D]"
+                : "border-[#E5E7EB] bg-white text-[#0F172A] hover:border-[#8A12DC] hover:text-[#8A12DC]"
+            }`}
+          >
+            {savedSearchDone ? (
+              <>
+                <Check className="h-3.5 w-3.5" />
+                Saved
+              </>
+            ) : savingSearch ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <>
+                <Save className="h-3.5 w-3.5" />
+                Save Search
+              </>
+            )}
+          </button>
+        </div>
+      </form>
+
+      {/* Expandable Filter Panel */}
+      {filtersOpen && filterPanel}
+
+      {/* Active Filter Summary + Results Toolbar */}
+      <div className="mt-5 flex flex-col justify-between gap-4 border-b border-[#E5E7EB] pb-4 md:flex-row md:items-center">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-bold tracking-tight text-[#0F172A]">
+              {activeMode === "creator" && activeHandle
+                ? `Outliers from @${activeHandle}`
+                : `Outliers for "${activeQuery}"`}
+            </h1>
+            <span className="rounded-full bg-white border border-[#E5E7EB] px-2.5 py-0.5 text-xs font-semibold text-[#475569]">
+              {posts.length} {posts.length === 1 ? "post" : "posts"}
+            </span>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {filterChips.map((chip) => (
+              <span
+                key={chip}
+                className="rounded-full bg-[#F1F1F6] px-2 py-0.5 text-[11px] font-medium text-[#64748B]"
+              >
+                {chip}
+              </span>
+            ))}
+            {totalLibraryPosts !== null && (
+              <span className="inline-flex items-center gap-1 pl-1 text-[11px] text-[#94A3B8]">
+                <Database className="h-3 w-3" />
+                {totalLibraryPosts.toLocaleString()} posts in shared library
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="sort-by" className="text-xs font-medium text-[#64748B]">
+              Sort:
+            </label>
+            <select
+              id="sort-by"
+              value={filters.sortBy}
+              onChange={(e) => applyFilterChange({ sortBy: e.target.value as SortOption })}
+              className="h-9 rounded-full border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#0F172A] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+            >
+              <option value="best">Best Match (Under 5K First)</option>
+              <option value="ratio">Highest Ratio</option>
+              <option value="views">Most Views</option>
+              <option value="bookmarks">Most Bookmarks</option>
+              <option value="newest">Newest</option>
+              <option value="followers_asc">Fewest Followers</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleFindMoreOutliers}
+            disabled={discovering || searchingDb}
+            className="shadow-glow inline-flex h-10 items-center gap-2 rounded-full bg-[#8A12DC] px-5 text-xs font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-60 cursor-pointer"
+          >
+            {discovering ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Searching X live...
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-4 w-4" />
+                Find More Outliers
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Discovery Progress Notice */}
+      {discovering && (
+        <div className="mt-5 flex items-center gap-3 rounded-xl border border-[#E9D5FF] bg-[#F3E8FF]/70 px-4 py-3.5 text-sm text-[#6E0DB1]">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+          <div>
+            <span className="font-semibold">Searching X for new outliers...</span> Checking fresh
+            posts, excluding already-discovered posts, and verifying exact creator follower counts
+            (usually 15–35 seconds).
+          </div>
+        </div>
+      )}
+
+      {/* Discovery Result Summary Banner */}
+      {discoveryBanner && !discovering && (
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DCFCE7] bg-[#DCFCE7]/60 px-4 py-3 text-xs font-medium text-[#15803D]">
+          <div className="flex items-center gap-2">
+            <BookmarkCheck className="h-4 w-4 shrink-0" />
+            {discoveryBanner.qualifyingNewCount > 0 ? (
+              <span>
+                Found <strong>{discoveryBanner.qualifyingNewCount}</strong> new qualifying{" "}
+                {discoveryBanner.qualifyingNewCount === 1 ? "outlier" : "outliers"} matching your
+                filters ({discoveryBanner.newlyStoredCount} genuine new{" "}
+                {discoveryBanner.newlyStoredCount === 1 ? "post" : "posts"} added to the shared
+                library).
+              </span>
+            ) : discoveryBanner.newlyStoredCount > 0 ? (
+              <span>
+                Checked {discoveryBanner.discoveredCount} live X posts and saved{" "}
+                <strong>{discoveryBanner.newlyStoredCount}</strong> new genuine{" "}
+                {discoveryBanner.newlyStoredCount === 1 ? "post" : "posts"} to the library, but none
+                cleared all of your current strict filters. Try clicking{" "}
+                <strong>Find More Outliers</strong> again or adjusting your filters.
+              </span>
+            ) : (
+              <span>
+                Checked X live — no brand-new qualifying posts were found on this pass. Try
+                broadening a filter or searching a related angle.
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setDiscoveryBanner(null)}
+            className="text-[#15803D]/70 hover:text-[#15803D] cursor-pointer"
+            aria-label="Dismiss banner"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Error Banner */}
+      {error && (
+        <div
+          role="alert"
+          className="mt-5 flex items-center gap-2.5 rounded-xl border border-[#FECACA] bg-[#FEE2E2] px-4 py-3 text-sm text-[#B91C1C]"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Loading Skeleton */}
+      {searchingDb ? (
+        <div className="mt-6 grid gap-5 md:grid-cols-2">
+          {[1, 2, 3, 4].map((n) => (
+            <div
+              key={n}
+              className="h-64 animate-pulse rounded-2xl border border-[#E5E7EB] bg-white p-5"
+            >
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-full bg-[#F1F1F6]" />
+                <div className="space-y-1.5">
+                  <div className="h-3.5 w-32 rounded bg-[#F1F1F6]" />
+                  <div className="h-3 w-24 rounded bg-[#F1F1F6]" />
+                </div>
+              </div>
+              <div className="mt-5 space-y-2">
+                <div className="h-3.5 w-full rounded bg-[#F1F1F6]" />
+                <div className="h-3.5 w-5/6 rounded bg-[#F1F1F6]" />
+                <div className="h-3.5 w-2/3 rounded bg-[#F1F1F6]" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : posts.length === 0 ? (
+        /* Clear Empty State making "Find More Outliers" immediately obvious */
+        <div className="mt-10 rounded-2xl border border-[#E5E7EB] bg-white px-6 py-14 text-center shadow-card">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F3E8FF] text-[#8A12DC]">
+            <Sparkles className="h-6 w-6" />
+          </div>
+          <h2 className="mt-4 text-lg font-bold text-[#0F172A]">
+            No matching outliers in the shared library yet
+          </h2>
+          <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
+            We searched the shared database first with zero API wait. Click below to search X live
+            for genuine outlier posts matching{" "}
+            <span className="font-semibold text-[#0F172A]">
+              {activeMode === "creator" && activeHandle ? `@${activeHandle}` : `"${activeQuery}"`}
+            </span>
+            .
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={handleFindMoreOutliers}
+              disabled={discovering}
+              className="shadow-glow inline-flex h-11 items-center gap-2 rounded-full bg-[#8A12DC] px-7 text-sm font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-60 cursor-pointer"
+            >
+              {discovering ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Searching X live...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-4 w-4" />
+                  Find More Outliers
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFiltersOpen(true)}
+              className="inline-flex h-11 items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-5 text-sm font-semibold text-[#0F172A] transition hover:bg-[#F7F7FB] cursor-pointer"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              Adjust Filters
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* Visual Post Cards Grid */
+        <div className="mt-6 grid gap-5 md:grid-cols-2">
+          {posts.map((post) => (
+            <PostCard
+              key={post.id}
+              post={post}
+              isSaved={savedPostIds.has(post.id)}
+              savedCollectionIds={postCollections[post.id] ?? []}
+              collections={collections}
+              onToggleSave={handleToggleSave}
+              onToggleCollection={handleToggleCollection}
+              onCreateCollectionAndAdd={handleCreateCollectionAndAdd}
+              onSearchCreator={handleSearchCreator}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

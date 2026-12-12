@@ -1,0 +1,363 @@
+"use client";
+
+import { useState } from "react";
+import {
+  Bookmark,
+  BookmarkCheck,
+  Check,
+  ExternalLink,
+  Eye,
+  FolderPlus,
+  Heart,
+  MessageCircle,
+  Plus,
+  Repeat2,
+  TrendingUp,
+  Users,
+} from "lucide-react";
+import {
+  formatCompactNumber,
+  formatPostDate,
+  formatRatio,
+  type OutlierPost,
+  type SavedCollection,
+} from "@/lib/types";
+
+interface PostCardProps {
+  post: OutlierPost;
+  isSaved: boolean;
+  savedCollectionIds: string[];
+  collections: SavedCollection[];
+  onToggleSave: (post: OutlierPost) => Promise<void>;
+  onToggleCollection: (post: OutlierPost, collectionId: string, currentlyIn: boolean) => Promise<void>;
+  onCreateCollectionAndAdd: (post: OutlierPost, name: string) => Promise<void>;
+  onSearchCreator?: (handle: string) => void;
+}
+
+export function PostCard({
+  post,
+  isSaved,
+  savedCollectionIds,
+  collections,
+  onToggleSave,
+  onToggleCollection,
+  onCreateCollectionAndAdd,
+  onSearchCreator,
+}: PostCardProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const [brokenMedia, setBrokenMedia] = useState<Record<string, boolean>>({});
+  const [saving, setSaving] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [newColName, setNewColName] = useState("");
+  const [creatingCol, setCreatingCol] = useState(false);
+
+  const isLongText = post.post_text.length > 360;
+  const displayedText =
+    isLongText && !expanded ? `${post.post_text.slice(0, 360).trimEnd()}…` : post.post_text;
+
+  const visibleMedia = (post.media_urls ?? []).filter((u) => !brokenMedia[u]);
+  const isUnder5k = post.author_followers !== null && post.author_followers < 5000;
+  const bookmarksExceedLikes =
+    post.bookmarks !== null && post.likes !== null && post.bookmarks > post.likes;
+  const initials = (post.author_name || post.author_handle || "X").slice(0, 2).toUpperCase();
+
+  async function handleSaveClick() {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await onToggleSave(post);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleCreateCollection(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = newColName.trim();
+    if (!trimmed || creatingCol) return;
+    setCreatingCol(true);
+    try {
+      await onCreateCollectionAndAdd(post, trimmed);
+      setNewColName("");
+    } finally {
+      setCreatingCol(false);
+    }
+  }
+
+  return (
+    <article className="group relative flex flex-col justify-between rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-card transition-all hover:border-[#D8B4FE]">
+      <div>
+        {/* Creator Header */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            {post.author_avatar_url && !avatarFailed ? (
+              <img
+                src={post.author_avatar_url}
+                alt={post.author_name || `@${post.author_handle}`}
+                className="h-10 w-10 shrink-0 rounded-full border border-[#E5E7EB] object-cover bg-[#F7F7FB]"
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                onError={() => setAvatarFailed(true)}
+              />
+            ) : (
+              <div className="brand-gradient flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white">
+                {initials}
+              </div>
+            )}
+
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="truncate text-[14px] font-semibold text-[#0F172A]">
+                  {post.author_name || `@${post.author_handle}`}
+                </span>
+                {post.is_new && (
+                  <span className="inline-flex items-center rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#15803D]">
+                    New
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B]">
+                {onSearchCreator ? (
+                  <button
+                    type="button"
+                    onClick={() => onSearchCreator(post.author_handle)}
+                    className="font-medium text-[#64748B] hover:text-[#8A12DC] cursor-pointer"
+                    title={`Search outlier posts from @${post.author_handle}`}
+                  >
+                    @{post.author_handle}
+                  </button>
+                ) : (
+                  <span className="font-medium">@{post.author_handle}</span>
+                )}
+                <span>·</span>
+                <span
+                  className={`inline-flex items-center gap-1 font-medium ${
+                    isUnder5k ? "text-[#8A12DC]" : "text-[#475569]"
+                  }`}
+                >
+                  <Users className="h-3 w-3" />
+                  {formatCompactNumber(post.author_followers)} followers
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-1 text-xs font-bold text-[#15803D]"
+              title="Views-to-followers ratio"
+            >
+              <TrendingUp className="h-3.5 w-3.5" />
+              {formatRatio(post.views_to_followers_ratio)}
+            </span>
+            <time dateTime={post.posted_at} className="text-[11px] text-[#94A3B8]">
+              {formatPostDate(post.posted_at)}
+            </time>
+          </div>
+        </div>
+
+        {/* Post Content */}
+        <div className="mt-3.5 text-[14.5px] leading-[1.6] text-[#0F172A] whitespace-pre-line break-words">
+          {displayedText}
+          {isLongText && (
+            <button
+              type="button"
+              onClick={() => setExpanded((prev) => !prev)}
+              className="ml-1.5 inline text-xs font-semibold text-[#8A12DC] hover:text-[#6E0DB1] cursor-pointer"
+            >
+              {expanded ? "Show less" : "Read more"}
+            </button>
+          )}
+        </div>
+
+        {/* Original Media */}
+        {visibleMedia.length > 0 && (
+          <div
+            className={`mt-3.5 grid gap-2 overflow-hidden rounded-xl ${
+              visibleMedia.length === 1 ? "grid-cols-1" : "grid-cols-2"
+            }`}
+          >
+            {visibleMedia.map((url) => (
+              <a
+                key={url}
+                href={post.x_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block overflow-hidden rounded-xl border border-[#E5E7EB] bg-[#F7F7FB]"
+              >
+                <img
+                  src={url}
+                  alt="Post attachment"
+                  className="max-h-72 w-full object-cover transition-transform duration-200 hover:scale-[1.01]"
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  onError={() => setBrokenMedia((prev) => ({ ...prev, [url]: true }))}
+                />
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Metrics & Actions Footer */}
+      <div className="mt-4 pt-1">
+        <div className="grid grid-cols-3 gap-2 rounded-xl border border-[#E5E7EB]/80 bg-[#F7F7FB] px-3 py-2.5 sm:grid-cols-5">
+          <div className="flex flex-col">
+            <span className="flex items-center gap-1 text-[11px] text-[#64748B]">
+              <Eye className="h-3 w-3" />
+              Views
+            </span>
+            <span className="mt-0.5 text-[13px] font-bold text-[#0F172A]">
+              {formatCompactNumber(post.views)}
+            </span>
+          </div>
+
+          <div className="flex flex-col">
+            <span className="flex items-center gap-1 text-[11px] text-[#64748B]">
+              <Bookmark className="h-3 w-3" />
+              Bookmarks
+            </span>
+            <span
+              className={`mt-0.5 text-[13px] font-bold ${
+                bookmarksExceedLikes ? "text-[#8A12DC]" : "text-[#0F172A]"
+              }`}
+            >
+              {formatCompactNumber(post.bookmarks)}
+            </span>
+          </div>
+
+          <div className="flex flex-col">
+            <span className="flex items-center gap-1 text-[11px] text-[#64748B]">
+              <Heart className="h-3 w-3" />
+              Likes
+            </span>
+            <span className="mt-0.5 text-[13px] font-semibold text-[#0F172A]">
+              {formatCompactNumber(post.likes)}
+            </span>
+          </div>
+
+          <div className="flex flex-col">
+            <span className="flex items-center gap-1 text-[11px] text-[#64748B]">
+              <Repeat2 className="h-3 w-3" />
+              Reposts
+            </span>
+            <span className="mt-0.5 text-[13px] font-medium text-[#475569]">
+              {formatCompactNumber(post.reposts)}
+            </span>
+          </div>
+
+          <div className="flex flex-col">
+            <span className="flex items-center gap-1 text-[11px] text-[#64748B]">
+              <MessageCircle className="h-3 w-3" />
+              Replies
+            </span>
+            <span className="mt-0.5 text-[13px] font-medium text-[#475569]">
+              {formatCompactNumber(post.replies)}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="relative flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleSaveClick}
+              disabled={saving}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                isSaved
+                  ? "bg-[#F3E8FF] text-[#8A12DC] hover:bg-[#E9D5FF]"
+                  : "border border-[#E5E7EB] bg-white text-[#0F172A] hover:border-[#8A12DC] hover:text-[#8A12DC]"
+              }`}
+            >
+              {isSaved ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
+              {isSaved ? "Saved" : "Save"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-full border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs font-medium text-[#64748B] transition-colors hover:border-[#D1D5DB] hover:text-[#0F172A] cursor-pointer"
+              title="Organize into collections"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              <span>
+                {savedCollectionIds.length > 0 ? `${savedCollectionIds.length}` : "Collection"}
+              </span>
+            </button>
+
+            {menuOpen && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setMenuOpen(false)} />
+                <div className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-xl border border-[#E5E7EB] bg-white p-3 shadow-pop">
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                    Add to collection
+                  </div>
+                  <div className="max-h-40 space-y-1 overflow-y-auto">
+                    {collections.length === 0 ? (
+                      <p className="py-1 text-xs text-[#94A3B8]">No collections yet.</p>
+                    ) : (
+                      collections.map((col) => {
+                        const checked = savedCollectionIds.includes(col.id);
+                        return (
+                          <button
+                            key={col.id}
+                            type="button"
+                            onClick={() => onToggleCollection(post, col.id, checked)}
+                            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F7F7FB] cursor-pointer"
+                          >
+                            <span className="truncate">{col.name}</span>
+                            <span
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                checked
+                                  ? "border-[#8A12DC] bg-[#8A12DC] text-white"
+                                  : "border-[#D1D5DB] bg-white"
+                              }`}
+                            >
+                              {checked && <Check className="h-3 w-3" />}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                  <form
+                    onSubmit={handleCreateCollection}
+                    className="mt-2.5 flex items-center gap-1.5 border-t border-[#E5E7EB] pt-2.5"
+                  >
+                    <input
+                      type="text"
+                      value={newColName}
+                      onChange={(e) => setNewColName(e.target.value)}
+                      placeholder="New collection..."
+                      maxLength={80}
+                      className="min-w-0 flex-1 rounded-lg border border-[#E5E7EB] px-2.5 py-1 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#8A12DC] focus:outline-none focus:ring-2 focus:ring-[#E9D5FF]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={creatingCol || !newColName.trim()}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#8A12DC] text-white hover:bg-[#6E0DB1] disabled:opacity-40 cursor-pointer"
+                      title="Create collection and add post"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </form>
+                </div>
+              </>
+            )}
+          </div>
+
+          <a
+            href={post.x_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#64748B] transition-colors hover:text-[#8A12DC]"
+          >
+            View on X
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </div>
+      </div>
+    </article>
+  );
+}
