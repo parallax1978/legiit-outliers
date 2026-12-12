@@ -128,6 +128,7 @@ export async function POST(request: Request) {
       creatorHandle: updatedSearch.creatorHandle,
       creatorProfile: updatedSearch.creatorProfile,
       unfilteredMatchCount: updatedSearch.unfilteredMatchCount,
+      filterDiagnostics: updatedSearch.filterDiagnostics,
       totalLibraryPosts: updatedSearch.totalLibraryPosts,
       existingTopicPostIds: Array.from(
         new Set([

@@ -1,6 +1,12 @@
 import { embedQuery, toPgVector } from "./embeddings";
 import { createAdminClient } from "./supabase/server";
-import { parseSearchIntent, type OutlierPost, type SearchFilters } from "./types";
+import {
+  formatCompactNumber,
+  formatRatio,
+  parseSearchIntent,
+  type OutlierPost,
+  type SearchFilters,
+} from "./types";
 
 // Empirically calibrated gte-small cosine similarity cutoff:
 // True semantic matches (e.g. SEO -> backlinks/Google rankings/crawl budget) score >= 0.80,
@@ -13,14 +19,150 @@ export interface CreatorProfileSummary {
   followers: number;
 }
 
+export interface FilterDiagnostics {
+  totalStored: number;
+  reasons: string[];
+  suggestedRelaxPatch: Partial<SearchFilters>;
+}
+
 export interface DatabaseSearchResult {
   posts: OutlierPost[];
   mode: "creator" | "topic";
   creatorHandle: string | null;
   creatorProfile: CreatorProfileSummary | null;
   unfilteredMatchCount: number;
+  filterDiagnostics: FilterDiagnostics | null;
   totalLibraryPosts: number;
   existingTopicPostIds: string[];
+}
+
+type StoredMetricRow = {
+  x_post_id: string;
+  author_followers: number | null;
+  views: number | null;
+  likes: number | null;
+  bookmarks: number | null;
+  views_to_followers_ratio: number | null;
+  posted_at: string;
+};
+
+function computeFilterDiagnostics(
+  rows: StoredMetricRow[],
+  filters: SearchFilters,
+  creatorProfile: CreatorProfileSummary | null,
+): FilterDiagnostics | null {
+  if (rows.length === 0) return null;
+
+  const reasons: string[] = [];
+  const suggestedRelaxPatch: Partial<SearchFilters> = {};
+
+  const passFollowers = rows.filter(
+    (r) => filters.maxFollowers === null || (r.author_followers !== null && r.author_followers < filters.maxFollowers),
+  ).length;
+  const passViews = rows.filter(
+    (r) => filters.minViews === null || (r.views !== null && r.views > filters.minViews),
+  ).length;
+  const passRatio = rows.filter(
+    (r) =>
+      filters.minRatio === null ||
+      (r.views_to_followers_ratio !== null && r.views_to_followers_ratio > filters.minRatio),
+  ).length;
+  const passBookmarks = rows.filter(
+    (r) =>
+      !filters.requireBookmarksGtLikes ||
+      (r.bookmarks !== null && r.likes !== null && r.bookmarks > r.likes),
+  ).length;
+  const cutoffMs = filters.maxAgeDays !== null ? Date.now() - filters.maxAgeDays * 86_400_000 : null;
+  const passAge = rows.filter(
+    (r) => cutoffMs === null || (Number.isFinite(Date.parse(r.posted_at)) && Date.parse(r.posted_at) >= cutoffMs),
+  ).length;
+
+  const ratios = rows
+    .map((r) => r.views_to_followers_ratio)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const maxRatio = ratios.length > 0 ? Math.max(...ratios) : null;
+
+  const viewsList = rows
+    .map((r) => r.views)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const maxViews = viewsList.length > 0 ? Math.max(...viewsList) : null;
+
+  if (filters.maxFollowers !== null && passFollowers === 0) {
+    suggestedRelaxPatch.maxFollowers = null;
+    if (creatorProfile) {
+      reasons.push(
+        `@${creatorProfile.handle} has ${formatCompactNumber(creatorProfile.followers)} followers (above your < ${formatCompactNumber(filters.maxFollowers)} Max Followers filter)`,
+      );
+    } else {
+      reasons.push(
+        `All ${rows.length} stored posts exceed your < ${formatCompactNumber(filters.maxFollowers)} Max Followers filter`,
+      );
+    }
+  }
+
+  if (filters.minViews !== null && passViews === 0) {
+    suggestedRelaxPatch.minViews = null;
+    reasons.push(
+      maxViews !== null
+        ? `Highest stored post has ${formatCompactNumber(maxViews)} views (below > ${formatCompactNumber(filters.minViews)} Min Views)`
+        : `Stored posts don't have view counts above ${formatCompactNumber(filters.minViews)}`,
+    );
+  }
+
+  if (filters.minRatio !== null && passRatio === 0) {
+    suggestedRelaxPatch.minRatio = null;
+    reasons.push(
+      maxRatio !== null
+        ? `Highest views-to-followers ratio is ${formatRatio(maxRatio)} (below > ${filters.minRatio}:1 Min Ratio)`
+        : `Stored posts don't clear the > ${filters.minRatio}:1 Min Ratio filter`,
+    );
+  }
+
+  if (filters.requireBookmarksGtLikes && passBookmarks === 0) {
+    suggestedRelaxPatch.requireBookmarksGtLikes = false;
+    reasons.push(`None of the ${rows.length} stored posts have more bookmarks than likes`);
+  }
+
+  if (filters.maxAgeDays !== null && passAge === 0) {
+    suggestedRelaxPatch.maxAgeDays = null;
+    reasons.push(`None of the ${rows.length} stored posts were published within the last ${filters.maxAgeDays} days`);
+  }
+
+  // If individual filters each passed on different subsets, their combination still yielded 0:
+  // relax all active constraints so the 1-click button is guaranteed to reveal stored posts.
+  if (Object.keys(suggestedRelaxPatch).length === 0) {
+    if (filters.maxFollowers !== null) suggestedRelaxPatch.maxFollowers = null;
+    if (filters.minViews !== null) suggestedRelaxPatch.minViews = null;
+    if (filters.minRatio !== null) suggestedRelaxPatch.minRatio = null;
+    if (filters.requireBookmarksGtLikes) suggestedRelaxPatch.requireBookmarksGtLikes = false;
+    if (filters.maxAgeDays !== null) suggestedRelaxPatch.maxAgeDays = null;
+    reasons.push("No single stored post met every active filter at the same time");
+  } else {
+    // Also verify whether applying suggestedRelaxPatch alone yields > 0 posts; if not, relax remaining active filters
+    const nextFilters: SearchFilters = { ...filters, ...suggestedRelaxPatch };
+    const nextCutoff = nextFilters.maxAgeDays !== null ? Date.now() - nextFilters.maxAgeDays * 86_400_000 : null;
+    const wouldMatch = rows.some((r) => {
+      if (nextFilters.maxFollowers !== null && (r.author_followers === null || r.author_followers >= nextFilters.maxFollowers)) return false;
+      if (nextFilters.minViews !== null && (r.views === null || r.views <= nextFilters.minViews)) return false;
+      if (nextFilters.minRatio !== null && (r.views_to_followers_ratio === null || r.views_to_followers_ratio <= nextFilters.minRatio)) return false;
+      if (nextFilters.requireBookmarksGtLikes && (r.bookmarks === null || r.likes === null || r.bookmarks <= r.likes)) return false;
+      if (nextCutoff !== null && (!Number.isFinite(Date.parse(r.posted_at)) || Date.parse(r.posted_at) < nextCutoff)) return false;
+      return true;
+    });
+    if (!wouldMatch) {
+      if (filters.maxFollowers !== null) suggestedRelaxPatch.maxFollowers = null;
+      if (filters.minViews !== null) suggestedRelaxPatch.minViews = null;
+      if (filters.minRatio !== null) suggestedRelaxPatch.minRatio = null;
+      if (filters.requireBookmarksGtLikes) suggestedRelaxPatch.requireBookmarksGtLikes = false;
+      if (filters.maxAgeDays !== null) suggestedRelaxPatch.maxAgeDays = null;
+    }
+  }
+
+  return {
+    totalStored: rows.length,
+    reasons,
+    suggestedRelaxPatch,
+  };
 }
 
 export async function searchDatabaseOutliers(params: {
@@ -89,20 +231,20 @@ export async function searchDatabaseOutliers(params: {
     similarity: typeof row.similarity === "number" ? row.similarity : null,
   }));
 
-  // Also fetch broader existing post IDs + unfiltered match count + cached creator profile
-  // so clicking "Find More Outliers" excludes already-seen posts AND the UI clearly explains
-  // when stored posts exist in the DB but were hidden by active filters (e.g. follower limit).
   let existingTopicPostIds: string[] = posts.map((p) => p.x_post_id);
   let unfilteredMatchCount = posts.length;
   let creatorProfile: CreatorProfileSummary | null = null;
+  let filterDiagnostics: FilterDiagnostics | null = null;
 
   if (mode === "creator" && creatorHandle) {
     const [{ data: allCreatorPosts, count: creatorPostCount }, { data: creatorRow }] = await Promise.all([
       admin
         .from("outliers_posts")
-        .select("x_post_id", { count: "exact" })
+        .select("x_post_id, author_followers, views, likes, bookmarks, views_to_followers_ratio, posted_at", {
+          count: "exact",
+        })
         .ilike("author_handle", creatorHandle)
-        .order("posted_at", { ascending: false })
+        .order("views", { ascending: false, nullsFirst: false })
         .limit(80),
       admin
         .from("outliers_creators")
@@ -110,9 +252,10 @@ export async function searchDatabaseOutliers(params: {
         .eq("handle", creatorHandle.toLowerCase())
         .maybeSingle(),
     ]);
-    unfilteredMatchCount = creatorPostCount ?? (allCreatorPosts?.length ?? 0);
+    const storedRows = (allCreatorPosts ?? []) as StoredMetricRow[];
+    unfilteredMatchCount = creatorPostCount ?? storedRows.length;
     existingTopicPostIds = Array.from(
-      new Set([...existingTopicPostIds, ...(allCreatorPosts ?? []).map((r) => r.x_post_id)]),
+      new Set([...existingTopicPostIds, ...storedRows.map((r) => r.x_post_id)]),
     );
     if (creatorRow) {
       creatorProfile = {
@@ -120,6 +263,9 @@ export async function searchDatabaseOutliers(params: {
         name: creatorRow.display_name,
         followers: creatorRow.followers_count,
       };
+    }
+    if (posts.length === 0 && storedRows.length > 0) {
+      filterDiagnostics = computeFilterDiagnostics(storedRows, filters, creatorProfile);
     }
   } else if (mode === "topic" && queryEmbeddingVector) {
     const { data: broaderMatches } = await admin.rpc("search_outliers_posts", {
@@ -135,11 +281,14 @@ export async function searchDatabaseOutliers(params: {
       p_sort_by: "newest",
       p_limit: 80,
     });
-    const broaderList = (broaderMatches ?? []) as Array<{ x_post_id: string }>;
+    const broaderList = (broaderMatches ?? []) as StoredMetricRow[];
     unfilteredMatchCount = Math.max(posts.length, broaderList.length);
     existingTopicPostIds = Array.from(
       new Set([...existingTopicPostIds, ...broaderList.map((r) => r.x_post_id)]),
     );
+    if (posts.length === 0 && broaderList.length > 0) {
+      filterDiagnostics = computeFilterDiagnostics(broaderList, filters, null);
+    }
   }
 
   return {
@@ -148,6 +297,7 @@ export async function searchDatabaseOutliers(params: {
     creatorHandle,
     creatorProfile,
     unfilteredMatchCount,
+    filterDiagnostics,
     totalLibraryPosts: totalLibraryPosts ?? 0,
     existingTopicPostIds,
   };

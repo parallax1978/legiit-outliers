@@ -195,6 +195,7 @@ export function formatCompactNumber(n: number | null | undefined): string {
 export function formatRatio(ratio: number | null | undefined): string {
   if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return "—";
   if (ratio >= 100) return `${Math.round(ratio)}x`;
+  if (ratio < 1 && ratio > 0) return `${ratio.toFixed(2).replace(/0$/, "")}x`;
   return `${ratio.toFixed(1).replace(/\.0$/, "")}x`;
 }
 

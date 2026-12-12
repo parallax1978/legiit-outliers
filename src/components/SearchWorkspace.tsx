@@ -103,6 +103,11 @@ export function SearchWorkspace() {
     name: string | null;
     followers: number;
   } | null>(null);
+  const [filterDiagnostics, setFilterDiagnostics] = useState<{
+    totalStored: number;
+    reasons: string[];
+    suggestedRelaxPatch: Partial<SearchFilters>;
+  } | null>(null);
   const [activeMode, setActiveMode] = useState<"creator" | "topic">("topic");
   const [activeHandle, setActiveHandle] = useState<string | null>(null);
 
@@ -202,6 +207,7 @@ export function SearchWorkspace() {
         setTotalLibraryPosts(typeof data.totalLibraryPosts === "number" ? data.totalLibraryPosts : null);
         setUnfilteredMatchCount(typeof data.unfilteredMatchCount === "number" ? data.unfilteredMatchCount : 0);
         setCreatorProfile(data.creatorProfile ?? null);
+        setFilterDiagnostics(data.filterDiagnostics ?? null);
         setActiveMode(data.mode === "creator" ? "creator" : "topic");
         setActiveHandle(data.creatorHandle ?? null);
       } catch (err) {
@@ -224,6 +230,7 @@ export function SearchWorkspace() {
       setExistingIds([]);
       setUnfilteredMatchCount(0);
       setCreatorProfile(null);
+      setFilterDiagnostics(null);
       setDiscoveryBanner(null);
       setError(null);
       setSavedSearchDone(false);
@@ -267,6 +274,7 @@ export function SearchWorkspace() {
     }
     const intent = parseSearchIntent(trimmed);
     const useCreator = forceCreator || intent.mode === "creator";
+    setForceCreator(useCreator);
     const nextKey = `${trimmed}|${useCreator}|${JSON.stringify(filters)}`;
     lastAutoSearchedKey.current = nextKey;
     void runDatabaseSearch(trimmed, filters, useCreator, true);
@@ -346,6 +354,9 @@ export function SearchWorkspace() {
       }
       if (data.creatorProfile !== undefined) {
         setCreatorProfile(data.creatorProfile ?? null);
+      }
+      if (data.filterDiagnostics !== undefined) {
+        setFilterDiagnostics(data.filterDiagnostics ?? null);
       }
       setRoundByQuery((prev) => ({ ...prev, [queryKey]: currentRound + 1 }));
       if (data.discovery) {
@@ -970,69 +981,63 @@ export function SearchWorkspace() {
         </div>
       ) : posts.length === 0 ? (
         /* Clear Empty State distinguishing filter mismatch vs unfetched topic/creator */
-        <div className="mt-10 rounded-2xl border border-[#E5E7EB] bg-white px-6 py-14 text-center shadow-card">
+        <div className="mt-10 rounded-2xl border border-[#E5E7EB] bg-white px-6 py-12 text-center shadow-card">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F3E8FF] text-[#8A12DC]">
             <Sparkles className="h-6 w-6" />
           </div>
-          {activeMode === "creator" &&
-          creatorProfile &&
-          filters.maxFollowers !== null &&
-          creatorProfile.followers >= filters.maxFollowers &&
-          unfilteredMatchCount > 0 ? (
+          {unfilteredMatchCount > 0 ? (
             <>
               <h2 className="mt-4 text-lg font-bold text-[#0F172A]">
-                @{creatorProfile.handle} has {creatorProfile.followers.toLocaleString()} followers
+                {unfilteredMatchCount} stored {unfilteredMatchCount === 1 ? "post" : "posts"}{" "}
+                {activeMode === "creator" && activeHandle ? `from @${activeHandle}` : ""} didn&apos;t
+                match your active filters
               </h2>
-              <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
-                There {unfilteredMatchCount === 1 ? "is" : "are"}{" "}
-                <span className="font-semibold text-[#0F172A]">{unfilteredMatchCount}</span> stored{" "}
-                {unfilteredMatchCount === 1 ? "post" : "posts"} from @{creatorProfile.handle} in the
-                shared library, but your{" "}
-                <span className="font-semibold text-[#0F172A]">
-                  Max Followers (&lt; {filters.maxFollowers.toLocaleString()})
-                </span>{" "}
-                filter is hiding them.
-              </p>
+              {filterDiagnostics && filterDiagnostics.reasons.length > 0 ? (
+                <ul className="mx-auto mt-3 max-w-lg space-y-1.5 rounded-xl border border-[#E5E7EB] bg-[#F7F7FB] px-4 py-3 text-left text-xs text-[#475569]">
+                  {filterDiagnostics.reasons.map((reason) => (
+                    <li key={reason} className="flex items-start gap-2">
+                      <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#8A12DC]" />
+                      <span>{reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
+                  The shared library has {unfilteredMatchCount} stored{" "}
+                  {unfilteredMatchCount === 1 ? "post" : "posts"} for{" "}
+                  <span className="font-semibold text-[#0F172A]">
+                    {activeMode === "creator" && activeHandle ? `@${activeHandle}` : `"${activeQuery}"`}
+                  </span>
+                  , but none cleared every currently selected threshold.
+                </p>
+              )}
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
-                  onClick={() => applyFilterChange({ maxFollowers: null })}
+                  onClick={() =>
+                    applyFilterChange(
+                      filterDiagnostics?.suggestedRelaxPatch &&
+                        Object.keys(filterDiagnostics.suggestedRelaxPatch).length > 0
+                        ? filterDiagnostics.suggestedRelaxPatch
+                        : {
+                            maxFollowers: null,
+                            minViews: null,
+                            minRatio: null,
+                            requireBookmarksGtLikes: false,
+                            maxAgeDays: null,
+                          },
+                    )
+                  }
                   className="shadow-glow inline-flex h-11 items-center gap-2 rounded-full bg-[#8A12DC] px-7 text-sm font-semibold text-white transition hover:bg-[#6E0DB1] cursor-pointer"
                 >
-                  Remove Follower Limit
+                  Show All {unfilteredMatchCount} Stored{" "}
+                  {unfilteredMatchCount === 1 ? "Post" : "Posts"}
                 </button>
                 <button
                   type="button"
                   onClick={handleFindMoreOutliers}
                   disabled={discovering}
                   className="inline-flex h-11 items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-5 text-sm font-semibold text-[#0F172A] transition hover:bg-[#F7F7FB] disabled:opacity-60 cursor-pointer"
-                >
-                  <Sparkles className="h-4 w-4 text-[#8A12DC]" />
-                  Find More Outliers
-                </button>
-              </div>
-            </>
-          ) : unfilteredMatchCount > 0 ? (
-            <>
-              <h2 className="mt-4 text-lg font-bold text-[#0F172A]">
-                {unfilteredMatchCount} stored {unfilteredMatchCount === 1 ? "post" : "posts"} hidden
-                by your active filters
-              </h2>
-              <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
-                The shared library has {unfilteredMatchCount}{" "}
-                {unfilteredMatchCount === 1 ? "post" : "posts"} for{" "}
-                <span className="font-semibold text-[#0F172A]">
-                  {activeMode === "creator" && activeHandle ? `@${activeHandle}` : `"${activeQuery}"`}
-                </span>
-                , but none met every currently selected threshold. You can search X for more or
-                broaden your filters.
-              </p>
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleFindMoreOutliers}
-                  disabled={discovering}
-                  className="shadow-glow inline-flex h-11 items-center gap-2 rounded-full bg-[#8A12DC] px-7 text-sm font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-60 cursor-pointer"
                 >
                   {discovering ? (
                     <>
@@ -1041,26 +1046,18 @@ export function SearchWorkspace() {
                     </>
                   ) : (
                     <>
-                      <Sparkles className="h-4 w-4" />
+                      <Sparkles className="h-4 w-4 text-[#8A12DC]" />
                       Find More Outliers
                     </>
                   )}
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    applyFilterChange({
-                      maxFollowers: null,
-                      minViews: null,
-                      minRatio: null,
-                      requireBookmarksGtLikes: false,
-                      maxAgeDays: null,
-                    })
-                  }
+                  onClick={() => setFiltersOpen(true)}
                   className="inline-flex h-11 items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-5 text-sm font-semibold text-[#0F172A] transition hover:bg-[#F7F7FB] cursor-pointer"
                 >
                   <SlidersHorizontal className="h-4 w-4" />
-                  Show All Stored Posts
+                  Adjust Filters
                 </button>
               </div>
             </>
@@ -1080,6 +1077,17 @@ export function SearchWorkspace() {
                 </span>
                 .
               </p>
+              {activeMode === "creator" && filters.maxFollowers !== null && (
+                <p className="mx-auto mt-2 max-w-md text-xs text-[#64748B]">
+                  Note: Your active filters require{" "}
+                  <span className="font-semibold text-[#0F172A]">
+                    &lt; {filters.maxFollowers.toLocaleString()} followers
+                  </span>
+                  {filters.minRatio !== null ? ` and > ${filters.minRatio}:1 ratio` : ""}. All posts
+                  discovered will still be saved to the library, and if this is a larger account
+                  you&apos;ll be able to view them in one click.
+                </p>
+              )}
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
