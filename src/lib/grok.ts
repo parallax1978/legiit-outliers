@@ -206,49 +206,145 @@ function addDaysIso(daysOffset: number): string {
   return new Date(Date.now() + daysOffset * 86_400_000).toISOString().slice(0, 10);
 }
 
+function pickDiscoveryDateWindow(
+  maxAgeDays: number | null,
+  roundIndex: number,
+  hasRecentPosts: boolean,
+): { fromDate: string | null; toDateExclusive: string | null; windowLabel: string } {
+  const today = addDaysIso(0);
+  const tomorrow = addDaysIso(1);
+
+  if (maxAgeDays === null) {
+    // "Any time": rotate across explicit tool-level historical date slices because X Top search
+    // otherwise stays heavily biased toward the last 30-60 days.
+    const slices: Array<[number, number]> = hasRecentPosts
+      ? [
+          [270, 90], // 3-9 months ago first when recent 90d is already populated
+          [540, 270], // 9-18 months ago
+          [900, 540], // 18-30 months ago
+          [90, 0], // revisit recent 90d with fresh sub-topics
+          [1260, 900], // 30-42 months ago
+        ]
+      : [
+          [90, 0],
+          [270, 90],
+          [540, 270],
+          [900, 540],
+          [1260, 900],
+        ];
+    const [startDaysAgo, endDaysAgo] = slices[roundIndex % slices.length];
+    const from = addDaysIso(-startDaysAgo);
+    const toExcl = endDaysAgo === 0 ? tomorrow : addDaysIso(-endDaysAgo);
+    const toLabel = endDaysAgo === 0 ? today : addDaysIso(-endDaysAgo);
+    return { fromDate: from, toDateExclusive: toExcl, windowLabel: `between ${from} and ${toLabel}` };
+  }
+
+  if (maxAgeDays >= 300) {
+    const slices: Array<[number, number]> = hasRecentPosts
+      ? [
+          [210, 90],
+          [maxAgeDays, 210],
+          [90, 0],
+        ]
+      : [
+          [90, 0],
+          [210, 90],
+          [maxAgeDays, 210],
+        ];
+    const [startDaysAgo, endDaysAgo] = slices[roundIndex % slices.length];
+    const from = addDaysIso(-startDaysAgo);
+    const toExcl = endDaysAgo === 0 ? tomorrow : addDaysIso(-endDaysAgo);
+    const toLabel = endDaysAgo === 0 ? today : addDaysIso(-endDaysAgo);
+    return { fromDate: from, toDateExclusive: toExcl, windowLabel: `between ${from} and ${toLabel}` };
+  }
+
+  if (maxAgeDays >= 150) {
+    const slices: Array<[number, number]> = hasRecentPosts
+      ? [
+          [maxAgeDays, 90],
+          [90, 30],
+          [maxAgeDays, 0],
+        ]
+      : [
+          [90, 0],
+          [maxAgeDays, 90],
+          [90, 30],
+        ];
+    const [startDaysAgo, endDaysAgo] = slices[roundIndex % slices.length];
+    const from = addDaysIso(-startDaysAgo);
+    const toExcl = endDaysAgo === 0 ? tomorrow : addDaysIso(-endDaysAgo);
+    const toLabel = endDaysAgo === 0 ? today : addDaysIso(-endDaysAgo);
+    return { fromDate: from, toDateExclusive: toExcl, windowLabel: `between ${from} and ${toLabel}` };
+  }
+
+  if (maxAgeDays >= 60) {
+    // 90-day window: slice back past the last 30 days on subsequent clicks to break Top recency bias
+    const slices: Array<[number, number]> = [
+      [maxAgeDays, 0],
+      [maxAgeDays, 30],
+      [maxAgeDays, 55],
+      [30, 0],
+    ];
+    const [startDaysAgo, endDaysAgo] = slices[roundIndex % slices.length];
+    const from = addDaysIso(-startDaysAgo);
+    const toExcl = endDaysAgo === 0 ? tomorrow : addDaysIso(-endDaysAgo);
+    const toLabel = endDaysAgo === 0 ? today : addDaysIso(-endDaysAgo);
+    return { fromDate: from, toDateExclusive: toExcl, windowLabel: `between ${from} and ${toLabel}` };
+  }
+
+  const from = addDaysIso(-maxAgeDays);
+  return { fromDate: from, toDateExclusive: tomorrow, windowLabel: `between ${from} and ${today}` };
+}
+
 function buildTopicDiscoveryPrompt(
   query: string,
   filters: SearchFilters,
   excludePostIds: string[],
   excludeHandles: string[],
   roundIndex: number,
-  fromDate: string | null,
+  windowLabel: string,
   today: string,
 ): { system: string; user: string } {
   const minViewsHint = filters.minViews ?? 10000;
   const maxFollowersHint = filters.maxFollowers ?? 10000;
   const highBreakout = (filters.minRatio ?? 0) >= 15 || minViewsHint >= 10000;
-  const favesMid = highBreakout ? 200 : 60;
-  const favesHigh = highBreakout ? 450 : 150;
+  const favesTop = highBreakout ? 800 : 200;
+  const favesSub = highBreakout ? 450 : 100;
+  const favesMid = highBreakout ? 350 : 80;
+  const favesLow = highBreakout ? 200 : 40;
   const cleanQ = query.trim().replace(/"/g, "");
   const qTerm = /\s/.test(cleanQ) ? `"${cleanQ}"` : cleanQ;
 
   const bookmarkHint = filters.requireBookmarksGtLikes
-    ? "PRIORITIZE high-save posts where bookmarks > likes (guides, checklists, protocols, tier lists, cheat sheets, templates, step-by-step frameworks, resource lists)."
+    ? "PRIORITIZE high-save posts where bookmarks > likes (breakout teardowns, resource lists, hacks, tools, workflows, guides, case studies)."
     : "Look for high-engagement breakout posts with strong views and saves.";
 
   const angleStrategies = [
-    `Round 1 focus (HIGH-BOOKMARK ON-TOPIC BREAKOUTS): Call ALL 5 SHORT X searches TOGETHER in your FIRST turn (mode Top, count=10 each). Keep every x_keyword_search query SHORT (exact topic + 1 format word + min_faves + -is:retweet -is:reply):
-  1. \`${qTerm} guide min_faves:${favesHigh} -is:retweet -is:reply\`
-  2. \`${qTerm} bookmark min_faves:${favesMid} -is:retweet -is:reply\`
-  3. \`${qTerm} checklist min_faves:${favesMid} -is:retweet -is:reply\`
-  4. One SHORT sub-topic query using a core sub-topic of "${cleanQ}" paired with \`guide\` or \`protocol\` and \`min_faves:${favesHigh} -is:retweet -is:reply\`
-  5. x_semantic_search with a strictly on-topic query purely about "${cleanQ}" (e.g. "${cleanQ} practical guide tips lessons breakdown" — do NOT include generic words like "viral" or "small account" in the semantic query string!)`,
-    `Round 2 focus (FRESH SUB-TOPICS & FORMATS): Call ALL 5 SHORT X searches TOGETHER in your FIRST turn (mode Top, count=10 each):
-  1. \`${qTerm} "cheat sheet" min_faves:${favesMid} -is:retweet -is:reply\`
-  2. \`${qTerm} protocol min_faves:${favesMid} -is:retweet -is:reply\`
-  3. \`${qTerm} "tier list" min_faves:${favesMid} -is:retweet -is:reply\`
-  4. One SHORT specific sub-niche query related to "${cleanQ}" with \`"step by step"\` or \`framework\` and \`min_faves:${favesMid} -is:retweet -is:reply\`
-  5. x_semantic_search with a strictly on-topic query about "${cleanQ}" strategies, workflows, and lessons learned`,
-    `Round 3+ focus (DEEP FRESH DISCOVERY): Call ALL 5 SHORT X searches TOGETHER in your FIRST turn (mode Top, count=10 each):
-  1. \`${qTerm} template min_faves:${favesMid} -is:retweet -is:reply\`
-  2. \`${qTerm} "save this" min_faves:${favesMid} -is:retweet -is:reply\`
-  3. \`${qTerm} playbook min_faves:${favesMid} -is:retweet -is:reply\`
-  4. One SHORT adjacent sub-topic search related to "${cleanQ}" with \`free\` or \`blueprint\` and \`min_faves:${favesMid} -is:retweet -is:reply\`
-  5. x_semantic_search with a strictly on-topic query about "${cleanQ}" case studies, mistakes, and resources`,
+    `Round A (PURE HIGH-VIRALITY TOPIC + CORE SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Do NOT force extra words like "guide" or "checklist" onto the main topic query:
+  1. \`${qTerm} min_faves:${favesTop} -is:retweet -is:reply\`
+  2. Pick the #1 most important specific sub-topic / technique in "${cleanQ}" (e.g. for SEO: \`backlinks\`) with \`min_faves:${favesSub} -is:retweet -is:reply\`
+  3. Pick the #2 most important specific tool / platform / concept in "${cleanQ}" (e.g. for SEO: \`"Google Search Console"\`) with \`min_faves:${favesMid} -is:retweet -is:reply\`
+  4. Pick the #3 high-intent sub-topic in "${cleanQ}" (e.g. for SEO: \`"organic traffic"\`) with \`min_faves:${favesSub} -is:retweet -is:reply\`
+  5. \`${qTerm} bookmark min_faves:${favesMid} -is:retweet -is:reply\``,
+    `Round B (BREAKOUT HACKS, FREE RESOURCES & FRESH SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each):
+  1. \`${qTerm} min_faves:${favesMid} -is:retweet -is:reply\`
+  2. \`${qTerm} free min_faves:${favesSub} -is:retweet -is:reply\`
+  3. \`${qTerm} (hack OR trick) min_faves:${favesMid} -is:retweet -is:reply\`
+  4. Pick a fresh practitioner sub-topic in "${cleanQ}" with \`min_faves:${favesSub} -is:retweet -is:reply\`
+  5. Pick a second fresh practitioner sub-topic in "${cleanQ}" with \`min_faves:${favesMid} -is:retweet -is:reply\``,
+    `Round C (GUIDES, FRAMEWORKS & SEMANTIC SWEEP): Call ALL 5 SHORT searches TOGETHER in your FIRST turn (mode Top, count=10 each):
+  1. \`${qTerm} guide min_faves:${favesMid} -is:retweet -is:reply\`
+  2. \`${qTerm} (checklist OR workflow) min_faves:${favesMid} -is:retweet -is:reply\`
+  3. \`${qTerm} "step by step" min_faves:${favesLow} -is:retweet -is:reply\`
+  4. Pick a specific tactical sub-niche in "${cleanQ}" with \`min_faves:${favesMid} -is:retweet -is:reply\`
+  5. x_semantic_search with a strictly on-topic query purely about "${cleanQ}" tactics, tools, and lessons learned`,
+    `Round D (MID-TIER VIRAL SWEEP & ADJACENT SUB-NICHES): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each):
+  1. \`${qTerm} min_faves:${favesLow} -is:retweet -is:reply\`
+  2. \`${qTerm} (template OR prompt OR playbook) min_faves:${favesLow} -is:retweet -is:reply\`
+  3. Pick 3 distinct lesser-explored sub-topics or tools in "${cleanQ}" each with \`min_faves:${favesLow} -is:retweet -is:reply\``,
   ];
 
-  const strategy = angleStrategies[Math.min(roundIndex, angleStrategies.length - 1)];
+  const strategy = angleStrategies[roundIndex % angleStrategies.length];
   const excludedIdsNote =
     excludePostIds.length > 0
       ? `\nDO NOT RETURN ANY OF THESE ALREADY-DISCOVERED POST IDs (actively find NEW posts instead):\n${excludePostIds.slice(0, 60).join(", ")}`
@@ -263,21 +359,20 @@ function buildTopicDiscoveryPrompt(
     "STRICT RULES:",
     "1. Return ONLY real posts returned by your X search tools in this request. NEVER invent, guess, or recall any post, URL, text, timestamp, media URL, or metric.",
     "2. SPEED RULE: Issue ALL 5 search tool calls in parallel in your FIRST turn, then immediately output the final JSON. Do NOT call x_user_search or x_thread_fetch.",
-    "3. X SEARCH SYNTAX RULE: Keep every x_keyword_search query SHORT. Quote multi-word topics. Never use unparenthesized OR chains that pull in off-topic tweets.",
-    `4. STAY STRICTLY ON-TOPIC for "${cleanQ}": ONLY include posts whose main subject is genuinely "${cleanQ}" (or its direct sub-topics). Discard off-topic viral posts (e.g. YouTube growth, AI bots, gaming, politics, sports, prayers, unrelated crypto/news).`,
-    `5. Aim for posts with >${minViewsHint.toLocaleString()} views (especially 30,000+ views) from independent creators (preferring <${maxFollowersHint.toLocaleString()} followers over giant media outlets/brands). ${bookmarkHint}`,
-    "6. Return up to 25 distinct genuine ON-TOPIC posts returned by your searches, ordering high-view posts with bookmarks > likes FIRST. Do NOT drop genuine on-topic posts because of unknown follower counts — our server verifies exact follower counts in the next step and saves every discovered post.",
+    "3. X SEARCH SYNTAX RULE: Keep every x_keyword_search query SHORT. Quote multi-word topics. Always wrap any OR group in parentheses.",
+    `4. STAY STRICTLY ON-TOPIC for "${cleanQ}": ONLY include posts whose main subject is genuinely "${cleanQ}" (or its direct sub-topics). Discard off-topic viral posts (e.g. YouTube growth, gaming, politics, sports, prayers, unrelated crypto/news).`,
+    `5. Aim for high-reach breakout posts (especially 50,000+ to 1,000,000+ views, >${minViewsHint.toLocaleString()} views) from independent creators (preferring <${maxFollowersHint.toLocaleString()} followers over giant media outlets/brands). ${bookmarkHint}`,
+    "6. Return up to 30 distinct genuine ON-TOPIC posts returned by your searches, ordering high-view posts with bookmarks > likes FIRST. Do NOT drop genuine on-topic posts because of unknown follower counts — our server verifies exact follower counts in the next step and saves every discovered post.",
     "7. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown. NEVER estimate or round.",
     "8. Copy each post's EXACT post_id and url verbatim from the SAME tool result item as its author_handle and text (never swap IDs across rows), skip replies to other accounts, copy text word-for-word (up to 1,000 chars), exact https://pbs.twimg.com/... media_urls if shown (otherwise []), and exact https://pbs.twimg.com/profile_images/... author_avatar_url if shown (otherwise null).",
   ].join("\n");
 
-  const windowPhrase = fromDate ? `published between ${fromDate} and ${today}` : "published at any time";
   const user = [
-    `Today is ${today} (UTC). Search X for fresh, genuinely on-topic, high-performing breakout posts about "${cleanQ}" ${windowPhrase}.`,
+    `Today is ${today} (UTC). Search X for fresh, genuinely on-topic, high-performing breakout posts about "${cleanQ}" published ${windowLabel}.`,
     strategy,
     excludedIdsNote,
     excludedHandlesNote,
-    `Return up to 25 distinct genuine ON-TOPIC posts with exact transcribed metrics (putting high-view posts with bookmarks > likes first) so all discovered posts are saved to the shared database.`,
+    `Return up to 30 distinct genuine ON-TOPIC posts with exact transcribed metrics (putting high-view posts with bookmarks > likes first) so all discovered posts are saved to the shared database.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -470,28 +565,46 @@ export async function discoverOutliersWithGrok(params: {
   excludePostIds: string[];
   excludeHandles?: string[];
   roundIndex?: number;
+  hasRecentPosts?: boolean;
 }): Promise<DiscoveryResult> {
-  const { query, creatorHandle, filters, excludePostIds, excludeHandles = [], roundIndex = 0 } = params;
+  const {
+    query,
+    creatorHandle,
+    filters,
+    excludePostIds,
+    excludeHandles = [],
+    roundIndex = 0,
+    hasRecentPosts = false,
+  } = params;
   const maxAgeDays = filters.maxAgeDays;
   const today = addDaysIso(0);
-  const fromDate = maxAgeDays !== null ? addDaysIso(-maxAgeDays) : null;
-  const toDateExclusive = maxAgeDays !== null ? addDaysIso(1) : null;
+  const creatorFromDate = maxAgeDays !== null ? addDaysIso(-maxAgeDays) : null;
+  const topicWindow = pickDiscoveryDateWindow(maxAgeDays, roundIndex, hasRecentPosts);
 
   const prompt = creatorHandle
-    ? buildCreatorDiscoveryPrompt(creatorHandle, excludePostIds, fromDate, today, filters.baselinePosts)
-    : buildTopicDiscoveryPrompt(query, filters, excludePostIds, excludeHandles, roundIndex, fromDate, today);
+    ? buildCreatorDiscoveryPrompt(creatorHandle, excludePostIds, creatorFromDate, today, filters.baselinePosts)
+    : buildTopicDiscoveryPrompt(
+        query,
+        filters,
+        excludePostIds,
+        excludeHandles,
+        roundIndex,
+        topicWindow.windowLabel,
+        today,
+      );
 
   // Step A: Discover real posts via Grok x_search (never set allowed_x_handles on tool).
-  // For creator searches, omit tool-level from_date so we can gather an unbiased last-50-posts baseline
-  // even for less frequent posters, while the prompt's Top query targets the active date range and SQL enforces maxAgeDays.
+  // For topic searches, pass the explicit tool-level from_date/to_date slice so "Any time" and older ranges
+  // genuinely reach historical months/years instead of repeating X Top's last-30-day bias.
+  // For creator searches, omit tool-level from_date so we gather an unbiased last-50-posts baseline.
   const xSearchTool: Record<string, unknown> = {
     type: "x_search",
     enable_image_understanding: false,
     enable_video_understanding: false,
   };
-  if (!creatorHandle && fromDate && toDateExclusive) {
-    xSearchTool.from_date = fromDate;
-    xSearchTool.to_date = toDateExclusive;
+  if (!creatorHandle && topicWindow.fromDate && topicWindow.toDateExclusive) {
+    xSearchTool.from_date = topicWindow.fromDate;
+    xSearchTool.to_date = topicWindow.toDateExclusive;
   }
 
   const stepA = await callGrokResponses<{ posts: RawDiscoveredPost[] }>({

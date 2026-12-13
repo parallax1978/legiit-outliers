@@ -125,13 +125,19 @@ export async function POST(request: Request) {
     );
 
     // 2. Run live Grok native X Search discovery
+    // Advance roundIndex using persistent DB discovery_count so page reloads don't repeat Round 0.
+    const effectiveRound = Math.max(
+      parsed.data.roundIndex ?? 0,
+      Math.max(0, preSearch.previousDiscoveryCount - 1),
+    );
     const discovery = await discoverOutliersWithGrok({
       query: creatorHandle ? `@${creatorHandle}` : trimmed,
       creatorHandle,
       filters,
       excludePostIds,
       excludeHandles,
-      roundIndex: parsed.data.roundIndex ?? 0,
+      roundIndex: effectiveRound,
+      hasRecentPosts: preSearch.existingTopicPostIds.length >= 10,
     });
 
     // 3. Re-query database so semantic relevance / creator median baseline + filters + sorting stay 100% consistent
