@@ -1,6 +1,7 @@
 import { embedTexts, toPgVector } from "./embeddings";
 import { createAdminClient } from "./supabase/server";
 import { expandTcoLinksInTexts } from "./tco";
+import { filterVerifiedCandidates, snowflakeTimestampMs } from "./verify-post";
 import {
   canonicalXUrl,
   extractPostId,
@@ -267,7 +268,7 @@ function buildTopicDiscoveryPrompt(
     `5. Aim for posts with >${minViewsHint.toLocaleString()} views (especially 30,000+ views) from independent creators (preferring <${maxFollowersHint.toLocaleString()} followers over giant media outlets/brands). ${bookmarkHint}`,
     "6. Return up to 25 distinct genuine ON-TOPIC posts returned by your searches, ordering high-view posts with bookmarks > likes FIRST. Do NOT drop genuine on-topic posts because of unknown follower counts — our server verifies exact follower counts in the next step and saves every discovered post.",
     "7. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown. NEVER estimate or round.",
-    "8. Copy each post's exact text word-for-word (up to 1,000 chars), exact https://pbs.twimg.com/... media_urls if shown (otherwise []), and exact https://pbs.twimg.com/profile_images/... author_avatar_url if shown (otherwise null).",
+    "8. Copy each post's EXACT post_id and url verbatim from the SAME tool result item as its author_handle and text (never swap IDs across rows), skip replies to other accounts, copy text word-for-word (up to 1,000 chars), exact https://pbs.twimg.com/... media_urls if shown (otherwise []), and exact https://pbs.twimg.com/profile_images/... author_avatar_url if shown (otherwise null).",
   ].join("\n");
 
   const windowPhrase = fromDate ? `published between ${fromDate} and ${today}` : "published at any time";
@@ -588,9 +589,44 @@ export async function discoverOutliersWithGrok(params: {
     };
   }
 
-  // Check which post IDs already exist in outliers_posts BEFORE spending follower lookups & embeddings
+  // Verify every post ID against X public oEmbed, look up creator follower counts, AND expand t.co links in parallel!
+  const handlesToLookup = [...new Set(validCandidates.map((c) => c.author_handle))];
+  const [verifiedRaw, profileMap, expandedAllTexts] = await Promise.all([
+    filterVerifiedCandidates(validCandidates),
+    lookupCreatorProfiles(handlesToLookup),
+    expandTcoLinksInTexts(validCandidates).catch(() => validCandidates.map((c) => c.post_text)),
+  ]);
+
+  const expandedByPostId = new Map<string, string>();
+  for (let i = 0; i < validCandidates.length; i++) {
+    if (expandedAllTexts[i]) {
+      expandedByPostId.set(validCandidates[i].x_post_id, expandedAllTexts[i].slice(0, 4000));
+    }
+  }
+
+  const verifiedCandidates = verifiedRaw.map((c) => {
+    const sfMs = snowflakeTimestampMs(c.x_post_id);
+    return {
+      ...c,
+      post_text: expandedByPostId.get(c.x_post_id) ?? c.post_text,
+      posted_at: sfMs !== null ? new Date(sfMs).toISOString() : c.posted_at,
+    };
+  });
+
+  if (verifiedCandidates.length === 0) {
+    return {
+      discoveredCount: 0,
+      newlyStoredCount: 0,
+      updatedExistingCount: 0,
+      qualifyingNewPosts: [],
+      newlyStoredPostIds: [],
+      allStoredNewPosts: 0,
+    };
+  }
+
+  // Check which verified post IDs already exist in outliers_posts
   const admin = createAdminClient();
-  const candidateIds = validCandidates.map((c) => c.x_post_id);
+  const candidateIds = verifiedCandidates.map((c) => c.x_post_id);
   const { data: existingRows } = await admin
     .from("outliers_posts")
     .select("x_post_id, author_followers, embedding")
@@ -598,24 +634,9 @@ export async function discoverOutliersWithGrok(params: {
 
   const existingIdSet = new Set((existingRows ?? []).map((r) => r.x_post_id));
 
-  // Separate truly new posts vs existing posts (we refresh metrics on existing posts if they reappeared, but count them accurately!)
-  const newCandidates = validCandidates.filter((c) => !existingIdSet.has(c.x_post_id));
-  const existingCandidates = validCandidates.filter((c) => existingIdSet.has(c.x_post_id));
-
-  // Look up follower counts AND expand any t.co short links in parallel (zero added wall-clock latency!)
-  const handlesToLookup = [...new Set(validCandidates.map((c) => c.author_handle))];
-  const [profileMap, expandedNewTexts] = await Promise.all([
-    lookupCreatorProfiles(handlesToLookup),
-    newCandidates.length > 0
-      ? expandTcoLinksInTexts(newCandidates).catch(() => newCandidates.map((c) => c.post_text))
-      : Promise.resolve<string[]>([]),
-  ]);
-
-  for (let i = 0; i < newCandidates.length; i++) {
-    if (expandedNewTexts[i]) {
-      newCandidates[i].post_text = expandedNewTexts[i].slice(0, 4000);
-    }
-  }
+  // Separate truly new verified posts vs existing verified posts
+  const newCandidates = verifiedCandidates.filter((c) => !existingIdSet.has(c.x_post_id));
+  const existingCandidates = verifiedCandidates.filter((c) => existingIdSet.has(c.x_post_id));
 
   // Generate 384-dim semantic embeddings for all new candidates via outliers-embed Edge Function
   let newEmbeddings: Array<number[] | null> = [];
@@ -672,7 +693,7 @@ export async function discoverOutliersWithGrok(params: {
     }));
   }
 
-  // Opportunistically refresh fresh metrics on any existing candidates that reappeared
+  // Opportunistically refresh fresh metrics on verified existing candidates that reappeared
   if (existingCandidates.length > 0) {
     await Promise.all(
       existingCandidates.map((c) => {
@@ -699,7 +720,7 @@ export async function discoverOutliersWithGrok(params: {
     : storedNewRows.filter((post) => matchesFilters(post, filters, false));
 
   return {
-    discoveredCount: validCandidates.length,
+    discoveredCount: verifiedCandidates.length,
     newlyStoredCount: storedNewRows.length,
     updatedExistingCount: existingCandidates.length,
     qualifyingNewPosts,
