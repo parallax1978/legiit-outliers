@@ -230,29 +230,29 @@ function pickDiscoveryDateWindows(
   let slices: Array<[number, number]>;
 
   if (maxAgeDays === null) {
-    // "Any time": sweep 3 distinct historical + recent slices simultaneously per click
-    // so every click reaches deep into 2024-2026 rather than repeating X Top's last-30-day bias.
+    // "Any time": sweep 3 distinct 2024-2026 slices simultaneously per click
+    // so every click reaches deep into high-impression X history rather than repeating last-30-day bias.
     slices = hasRecentPosts
       ? [
           [270, 90], // 3-9 months ago
           [540, 270], // 9-18 months ago
-          [90, 0], // recent 90 days (fresh angles / sweet spot)
-          [900, 540], // 18-30 months ago
+          [90, 0], // recent 90 days (fresh angles / sub-topics)
+          [720, 450], // 15-24 months ago
           [180, 60], // 2-6 months ago
-          [1260, 900], // 30-42 months ago
+          [900, 630], // 21-30 months ago
           [400, 180], // 6-13 months ago
-          [720, 400], // 13-24 months ago
+          [600, 360], // 12-20 months ago
           [45, 0], // last 45 days
         ]
       : [
           [90, 0],
           [270, 90],
           [540, 270],
-          [900, 540],
+          [720, 450],
           [180, 60],
-          [1260, 900],
+          [900, 630],
           [400, 180],
-          [720, 400],
+          [600, 360],
           [45, 0],
         ];
   } else if (maxAgeDays >= 300) {
@@ -398,10 +398,10 @@ function buildTopicDiscoveryPrompt(
     ? `${fromExclusionClause} -is:retweet -is:reply`
     : `-is:retweet -is:reply`;
 
-  const favesHigh = highBreakout ? 450 : 180;
-  const favesUpperMid = highBreakout ? 300 : 120;
-  const favesMid = highBreakout ? 220 : 80;
-  const favesSweet = highBreakout ? 120 : 40;
+  const favesHigh = highBreakout ? 500 : 180;
+  const favesUpperMid = highBreakout ? 350 : 120;
+  const favesMid = highBreakout ? 280 : 80;
+  const favesSweet = highBreakout ? 220 : 40;
 
   const bookmarkHint = filters.requireBookmarksGtLikes
     ? "PRIORITIZE high-save posts where bookmarks > likes (breakout teardowns, resource lists, hacks, tools, workflows, guides, case studies)."
@@ -771,7 +771,7 @@ export async function discoverOutliersWithGrok(params: {
               { role: "user", content: prompt.user },
             ],
           },
-          90_000,
+          58_000,
         );
       }),
     );
