@@ -167,6 +167,7 @@ export function SearchWorkspace() {
   const [autoDiscovering, setAutoDiscovering] = useState(false);
   const [roundByQuery, setRoundByQuery] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
   const [discoveryBanner, setDiscoveryBanner] = useState<{
     qualifyingNewCount: number;
     newlyStoredCount: number;
@@ -248,6 +249,11 @@ export function SearchWorkspace() {
             roundIndex: currentRound,
           }),
         });
+        const serverBuild = res.headers.get("x-app-build");
+        const clientBuild = process.env.NEXT_PUBLIC_APP_BUILD;
+        if (serverBuild && clientBuild && serverBuild !== "local" && clientBuild !== "local" && serverBuild !== clientBuild) {
+          setUpdateAvailable(true);
+        }
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data.error || "Live X discovery failed");
@@ -321,6 +327,11 @@ export function SearchWorkspace() {
             filters: filtersToUse,
           }),
         });
+        const serverBuild = res.headers.get("x-app-build");
+        const clientBuild = process.env.NEXT_PUBLIC_APP_BUILD;
+        if (serverBuild && clientBuild && serverBuild !== "local" && clientBuild !== "local" && serverBuild !== clientBuild) {
+          setUpdateAvailable(true);
+        }
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data.error || "Search failed");
@@ -1018,7 +1029,19 @@ export function SearchWorkspace() {
   // SEARCH RESULTS STATE
   // =========================================================================
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+    <div className="mx-auto max-w-6xl px-4 pt-6 pb-16 sm:px-6 sm:pt-8">
+      {updateAvailable && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E9D5FF] bg-[#F3E8FF] px-4 py-2.5 text-xs font-medium text-[#6E0DB1]">
+          <span>A newer version of Legiit Outliers is live. Refresh to load the latest interface.</span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="rounded-full bg-[#8A12DC] px-3.5 py-1 text-xs font-semibold text-white transition hover:bg-[#6E0DB1] cursor-pointer"
+          >
+            Refresh page
+          </button>
+        </div>
+      )}
       {/* Compact Top Search Bar */}
       <form onSubmit={handleFormSubmit} className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-[#E5E7EB] bg-white p-1.5 pl-4 shadow-card transition focus-within:border-[#8A12DC] focus-within:ring-2 focus-within:ring-[#E9D5FF]">
@@ -1501,35 +1524,85 @@ export function SearchWorkspace() {
             ))}
           </div>
 
-          <div className="mt-8 flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#E5E7EB] bg-white px-6 py-6 text-center shadow-card sm:flex-row sm:justify-between sm:text-left">
-            <div>
-              <p className="text-sm font-semibold text-[#0F172A]">
-                Want more outliers for{" "}
-                {activeMode === "creator" && activeHandle ? `@${activeHandle}` : `"${activeQuery}"`}?
-              </p>
-              <p className="mt-0.5 text-xs text-[#64748B]">
-                Showing {posts.length} matching {posts.length === 1 ? "post" : "posts"}. Search X
-                live to discover additional posts not already shown.
-              </p>
+          <div
+            data-testid="bottom-find-more-bar"
+            className="mt-10 rounded-2xl border border-[#E5E7EB] bg-white px-6 py-6 shadow-card"
+          >
+            <div className="flex flex-col items-center justify-between gap-4 text-center sm:flex-row sm:text-left">
+              <div>
+                <p className="text-base font-bold text-[#0F172A]">
+                  Want more outliers for{" "}
+                  {activeMode === "creator" && activeHandle
+                    ? `@${activeHandle}`
+                    : `"${activeQuery}"`}
+                  ?
+                </p>
+                <p className="mt-1 text-xs text-[#64748B]">
+                  Showing {posts.length} matching {posts.length === 1 ? "outlier" : "outliers"}
+                  {unfilteredMatchCount > posts.length
+                    ? ` (${unfilteredMatchCount} related posts stored in library)`
+                    : ""}
+                  . Search X live across fresh date windows to uncover more posts not already shown.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="bottom-find-more-btn"
+                onClick={handleFindMoreOutliers}
+                disabled={discovering || searchingDb}
+                className="shadow-glow inline-flex h-11 shrink-0 items-center gap-2 rounded-full bg-[#8A12DC] px-7 text-sm font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-60 cursor-pointer"
+              >
+                {discovering ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Searching X live...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    Find More Outliers
+                  </>
+                )}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={handleFindMoreOutliers}
-              disabled={discovering || searchingDb}
-              className="shadow-glow inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-[#8A12DC] px-6 text-xs font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-60 cursor-pointer"
-            >
-              {discovering ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Searching X live...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" />
-                  Find More Outliers
-                </>
-              )}
-            </button>
+
+            {discovering && (
+              <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-[#E9D5FF] bg-[#F3E8FF]/70 px-4 py-2.5 text-xs font-medium text-[#6E0DB1]">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                <span>
+                  Running parallel live X searches, excluding already-seen accounts, and verifying
+                  exact follower counts (usually 25–45 seconds)...
+                </span>
+              </div>
+            )}
+
+            {discoveryBanner && !discovering && (
+              <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#DCFCE7] bg-[#DCFCE7]/60 px-4 py-2.5 text-xs font-medium text-[#15803D]">
+                <BookmarkCheck className="h-4 w-4 shrink-0" />
+                {discoveryBanner.qualifyingNewCount > 0 ? (
+                  <span>
+                    Added <strong>{discoveryBanner.qualifyingNewCount}</strong> new qualifying{" "}
+                    {discoveryBanner.qualifyingNewCount === 1 ? "outlier" : "outliers"} above (
+                    {discoveryBanner.newlyStoredCount} genuine new{" "}
+                    {discoveryBanner.newlyStoredCount === 1 ? "post" : "posts"} saved to the shared
+                    library).
+                  </span>
+                ) : discoveryBanner.newlyStoredCount > 0 ? (
+                  <span>
+                    Saved <strong>{discoveryBanner.newlyStoredCount}</strong> new genuine{" "}
+                    {discoveryBanner.newlyStoredCount === 1 ? "post" : "posts"} to the library, but
+                    none cleared all active filters. Click <strong>Find More Outliers</strong> again
+                    to sweep another slice of X, or adjust your filters.
+                  </span>
+                ) : (
+                  <span>
+                    Checked X live — no brand-new qualifying posts were found on this pass. Click{" "}
+                    <strong>Find More Outliers</strong> again for another time slice or adjust a
+                    filter.
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </>
       )}

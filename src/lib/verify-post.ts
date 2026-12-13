@@ -115,7 +115,7 @@ async function verifySingleCandidate(candidate: VerifiableCandidate): Promise<bo
  */
 export async function filterVerifiedCandidates<T extends VerifiableCandidate>(
   candidates: T[],
-  deadlineMs = 12_000,
+  deadlineMs = 16_000,
 ): Promise<T[]> {
   if (candidates.length === 0) return [];
 
@@ -135,7 +135,7 @@ export async function filterVerifiedCandidates<T extends VerifiableCandidate>(
     }
   }
 
-  const concurrency = Math.min(8, candidates.length);
+  const concurrency = Math.min(12, candidates.length);
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
   return candidates.filter((_, idx) => accepted[idx]);

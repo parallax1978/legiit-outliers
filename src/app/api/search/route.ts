@@ -73,7 +73,11 @@ export async function POST(request: Request) {
       forceCreator: parsed.data.forceCreator === true,
       filters,
     });
-    return NextResponse.json(result);
+    return NextResponse.json(result, {
+      headers: {
+        "x-app-build": process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) || "local",
+      },
+    });
   } catch (err) {
     console.error("Database search error:", err);
     return NextResponse.json(

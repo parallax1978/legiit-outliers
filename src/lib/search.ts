@@ -39,6 +39,8 @@ export interface DatabaseSearchResult {
   previousDiscoveryCount: number;
   totalLibraryPosts: number;
   existingTopicPostIds: string[];
+  overLimitHandles: string[];
+  overRepresentedHandles: string[];
 }
 
 export function normalizeSearchKey(query: string, creatorHandle: string | null): string {
@@ -143,6 +145,7 @@ export async function recordDiscoveryRun(
 
 type StoredMetricRow = {
   x_post_id: string;
+  author_handle?: string | null;
   author_followers: number | null;
   views: number | null;
   likes: number | null;
@@ -345,7 +348,7 @@ export async function searchDatabaseOutliers(params: {
   filters: SearchFilters;
   limit?: number;
 }): Promise<DatabaseSearchResult> {
-  const { query, forceCreator = false, filters, limit = 60 } = params;
+  const { query, forceCreator = false, filters, limit = 100 } = params;
   const trimmed = query.trim();
   const intent = parseSearchIntent(trimmed);
 
@@ -429,6 +432,8 @@ export async function searchDatabaseOutliers(params: {
   let unfilteredMatchCount = posts.length;
   let creatorProfile: CreatorProfileSummary | null = null;
   let filterDiagnostics: FilterDiagnostics | null = null;
+  let overLimitHandles: string[] = [];
+  let overRepresentedHandles: string[] = [];
 
   if (mode === "creator" && creatorHandle) {
     const baselineLimit = Math.max(100, filters.baselinePosts);
@@ -487,7 +492,7 @@ export async function searchDatabaseOutliers(params: {
       p_max_age_days: null,
       p_min_similarity: SEMANTIC_SIMILARITY_THRESHOLD,
       p_sort_by: "newest",
-      p_limit: 80,
+      p_limit: 200,
       p_min_creator_multiple: null,
       p_baseline_posts: filters.baselinePosts,
     });
@@ -496,6 +501,37 @@ export async function searchDatabaseOutliers(params: {
     existingTopicPostIds = Array.from(
       new Set([...existingTopicPostIds, ...broaderList.map((r) => r.x_post_id)]),
     );
+
+    // Track large accounts (>= maxFollowers) and heavily repeated accounts hogging X Top 10 slots
+    // so live Grok discovery can exclude them with -from:handle directly inside x_keyword_search.
+    const handleStats = new Map<string, { count: number; maxFollowers: number }>();
+    for (const row of broaderList) {
+      const h = row.author_handle?.trim().replace(/^@+/, "").toLowerCase();
+      if (!h || !/^[a-z0-9_]{1,15}$/.test(h)) continue;
+      const cur = handleStats.get(h) ?? { count: 0, maxFollowers: 0 };
+      cur.count += 1;
+      if (typeof row.author_followers === "number" && row.author_followers > cur.maxFollowers) {
+        cur.maxFollowers = row.author_followers;
+      }
+      handleStats.set(h, cur);
+    }
+
+    const rankedHandles = Array.from(handleStats.entries()).sort(
+      (a, b) => b[1].count - a[1].count || b[1].maxFollowers - a[1].maxFollowers,
+    );
+
+    if (filters.maxFollowers !== null) {
+      const maxFol = filters.maxFollowers;
+      overLimitHandles = rankedHandles
+        .filter(([, stats]) => stats.maxFollowers >= maxFol)
+        .map(([handle]) => handle)
+        .slice(0, 30);
+    }
+    overRepresentedHandles = rankedHandles
+      .filter(([, stats]) => stats.count >= 2)
+      .map(([handle]) => handle)
+      .slice(0, 20);
+
     if (posts.length === 0 && broaderList.length > 0) {
       filterDiagnostics = computeFilterDiagnostics(broaderList, filters, null, false);
     }
@@ -512,5 +548,7 @@ export async function searchDatabaseOutliers(params: {
     previousDiscoveryCount,
     totalLibraryPosts: totalLibraryPosts ?? 0,
     existingTopicPostIds,
+    overLimitHandles,
+    overRepresentedHandles,
   };
 }

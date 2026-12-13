@@ -136,6 +136,8 @@ export async function POST(request: Request) {
       filters,
       excludePostIds,
       excludeHandles,
+      overLimitHandles: preSearch.overLimitHandles,
+      overRepresentedHandles: preSearch.overRepresentedHandles,
       roundIndex: effectiveRound,
       hasRecentPosts: preSearch.existingTopicPostIds.length >= 10,
     });
@@ -193,29 +195,36 @@ export async function POST(request: Request) {
 
     const qualifyingNewInResults = mergedPosts.filter((p) => p.is_new).length;
 
-    return NextResponse.json({
-      posts: mergedPosts,
-      mode: updatedSearch.mode,
-      creatorHandle: updatedSearch.creatorHandle,
-      creatorProfile: updatedSearch.creatorProfile,
-      unfilteredMatchCount: updatedSearch.unfilteredMatchCount,
-      filterDiagnostics: updatedSearch.filterDiagnostics,
-      alreadyDiscovered: true,
-      totalLibraryPosts: updatedSearch.totalLibraryPosts,
-      existingTopicPostIds: Array.from(
-        new Set([
-          ...updatedSearch.existingTopicPostIds,
-          ...excludePostIds,
-          ...discovery.newlyStoredPostIds,
-        ]),
-      ),
-      discovery: {
-        discoveredCount: discovery.discoveredCount,
-        newlyStoredCount: discovery.newlyStoredCount,
-        updatedExistingCount: discovery.updatedExistingCount,
-        qualifyingNewCount: qualifyingNewInResults,
+    return NextResponse.json(
+      {
+        posts: mergedPosts,
+        mode: updatedSearch.mode,
+        creatorHandle: updatedSearch.creatorHandle,
+        creatorProfile: updatedSearch.creatorProfile,
+        unfilteredMatchCount: updatedSearch.unfilteredMatchCount,
+        filterDiagnostics: updatedSearch.filterDiagnostics,
+        alreadyDiscovered: true,
+        totalLibraryPosts: updatedSearch.totalLibraryPosts,
+        existingTopicPostIds: Array.from(
+          new Set([
+            ...updatedSearch.existingTopicPostIds,
+            ...excludePostIds,
+            ...discovery.newlyStoredPostIds,
+          ]),
+        ),
+        discovery: {
+          discoveredCount: discovery.discoveredCount,
+          newlyStoredCount: discovery.newlyStoredCount,
+          updatedExistingCount: discovery.updatedExistingCount,
+          qualifyingNewCount: qualifyingNewInResults,
+        },
       },
-    });
+      {
+        headers: {
+          "x-app-build": process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) || "local",
+        },
+      },
+    );
   } catch (err) {
     if (claimedAutoDiscovery) {
       await releaseFirstDiscoveryClaim(trimmed, creatorHandle).catch(() => {});

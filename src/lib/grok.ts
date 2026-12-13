@@ -206,94 +206,176 @@ function addDaysIso(daysOffset: number): string {
   return new Date(Date.now() + daysOffset * 86_400_000).toISOString().slice(0, 10);
 }
 
-function pickDiscoveryDateWindow(
+interface DiscoveryWindow {
+  fromDate: string | null;
+  toDateExclusive: string | null;
+  windowLabel: string;
+}
+
+function makeWindow(startDaysAgo: number, endDaysAgo: number): DiscoveryWindow {
+  const today = addDaysIso(0);
+  const tomorrow = addDaysIso(1);
+  const from = addDaysIso(-startDaysAgo);
+  const toExcl = endDaysAgo === 0 ? tomorrow : addDaysIso(-endDaysAgo);
+  const toLabel = endDaysAgo === 0 ? today : addDaysIso(-endDaysAgo);
+  return { fromDate: from, toDateExclusive: toExcl, windowLabel: `between ${from} and ${toLabel}` };
+}
+
+function pickDiscoveryDateWindows(
   maxAgeDays: number | null,
   roundIndex: number,
   hasRecentPosts: boolean,
-): { fromDate: string | null; toDateExclusive: string | null; windowLabel: string } {
-  const today = addDaysIso(0);
-  const tomorrow = addDaysIso(1);
+  workerCount = 3,
+): DiscoveryWindow[] {
+  let slices: Array<[number, number]>;
 
   if (maxAgeDays === null) {
-    // "Any time": rotate across explicit tool-level historical date slices because X Top search
-    // otherwise stays heavily biased toward the last 30-60 days.
-    const slices: Array<[number, number]> = hasRecentPosts
+    // "Any time": sweep 3 distinct historical + recent slices simultaneously per click
+    // so every click reaches deep into 2024-2026 rather than repeating X Top's last-30-day bias.
+    slices = hasRecentPosts
       ? [
-          [270, 90], // 3-9 months ago first when recent 90d is already populated
+          [270, 90], // 3-9 months ago
           [540, 270], // 9-18 months ago
+          [90, 0], // recent 90 days (fresh angles / sweet spot)
           [900, 540], // 18-30 months ago
-          [90, 0], // revisit recent 90d with fresh sub-topics
+          [180, 60], // 2-6 months ago
           [1260, 900], // 30-42 months ago
+          [400, 180], // 6-13 months ago
+          [720, 400], // 13-24 months ago
+          [45, 0], // last 45 days
         ]
       : [
           [90, 0],
           [270, 90],
           [540, 270],
           [900, 540],
+          [180, 60],
           [1260, 900],
+          [400, 180],
+          [720, 400],
+          [45, 0],
         ];
-    const [startDaysAgo, endDaysAgo] = slices[roundIndex % slices.length];
-    const from = addDaysIso(-startDaysAgo);
-    const toExcl = endDaysAgo === 0 ? tomorrow : addDaysIso(-endDaysAgo);
-    const toLabel = endDaysAgo === 0 ? today : addDaysIso(-endDaysAgo);
-    return { fromDate: from, toDateExclusive: toExcl, windowLabel: `between ${from} and ${toLabel}` };
-  }
-
-  if (maxAgeDays >= 300) {
-    const slices: Array<[number, number]> = hasRecentPosts
+  } else if (maxAgeDays >= 300) {
+    slices = hasRecentPosts
       ? [
           [210, 90],
           [maxAgeDays, 210],
           [90, 0],
-        ]
-      : [
-          [90, 0],
-          [210, 90],
-          [maxAgeDays, 210],
-        ];
-    const [startDaysAgo, endDaysAgo] = slices[roundIndex % slices.length];
-    const from = addDaysIso(-startDaysAgo);
-    const toExcl = endDaysAgo === 0 ? tomorrow : addDaysIso(-endDaysAgo);
-    const toLabel = endDaysAgo === 0 ? today : addDaysIso(-endDaysAgo);
-    return { fromDate: from, toDateExclusive: toExcl, windowLabel: `between ${from} and ${toLabel}` };
-  }
-
-  if (maxAgeDays >= 150) {
-    const slices: Array<[number, number]> = hasRecentPosts
-      ? [
-          [maxAgeDays, 90],
-          [90, 30],
+          [150, 45],
+          [300, 150],
           [maxAgeDays, 0],
         ]
       : [
           [90, 0],
-          [maxAgeDays, 90],
-          [90, 30],
+          [210, 90],
+          [maxAgeDays, 210],
+          [150, 45],
+          [300, 150],
+          [maxAgeDays, 0],
         ];
-    const [startDaysAgo, endDaysAgo] = slices[roundIndex % slices.length];
-    const from = addDaysIso(-startDaysAgo);
-    const toExcl = endDaysAgo === 0 ? tomorrow : addDaysIso(-endDaysAgo);
-    const toLabel = endDaysAgo === 0 ? today : addDaysIso(-endDaysAgo);
-    return { fromDate: from, toDateExclusive: toExcl, windowLabel: `between ${from} and ${toLabel}` };
-  }
-
-  if (maxAgeDays >= 60) {
-    // 90-day window: slice back past the last 30 days on subsequent clicks to break Top recency bias
-    const slices: Array<[number, number]> = [
+  } else if (maxAgeDays >= 150) {
+    slices = hasRecentPosts
+      ? [
+          [120, 60],
+          [maxAgeDays, 120],
+          [60, 0],
+          [90, 30],
+          [maxAgeDays, 90],
+          [30, 0],
+        ]
+      : [
+          [60, 0],
+          [120, 60],
+          [maxAgeDays, 120],
+          [90, 30],
+          [maxAgeDays, 90],
+          [30, 0],
+        ];
+  } else if (maxAgeDays >= 60) {
+    // Last 90 days (default): split into 3 non-overlapping 30-day slices in parallel so days 30-90
+    // get full Top-10 coverage instead of being drowned out by the last 2 weeks.
+    const t1 = Math.round(maxAgeDays / 3);
+    const t2 = Math.round((maxAgeDays * 2) / 3);
+    slices = [
+      [t1, 0],
+      [t2, t1],
+      [maxAgeDays, t2],
       [maxAgeDays, 0],
-      [maxAgeDays, 30],
-      [maxAgeDays, 55],
-      [30, 0],
+      [Math.min(maxAgeDays, t2 + 15), Math.max(0, t1 - 10)],
+      [Math.max(14, Math.round(t1 / 2)), 0],
     ];
-    const [startDaysAgo, endDaysAgo] = slices[roundIndex % slices.length];
-    const from = addDaysIso(-startDaysAgo);
-    const toExcl = endDaysAgo === 0 ? tomorrow : addDaysIso(-endDaysAgo);
-    const toLabel = endDaysAgo === 0 ? today : addDaysIso(-endDaysAgo);
-    return { fromDate: from, toDateExclusive: toExcl, windowLabel: `between ${from} and ${toLabel}` };
+  } else if (maxAgeDays >= 21) {
+    const t1 = Math.round(maxAgeDays / 3);
+    const t2 = Math.round((maxAgeDays * 2) / 3);
+    slices = [
+      [t1, 0],
+      [t2, t1],
+      [maxAgeDays, t2],
+      [maxAgeDays, 0],
+      [Math.round(maxAgeDays / 2), 0],
+      [maxAgeDays, Math.round(maxAgeDays / 2)],
+    ];
+  } else {
+    slices = [
+      [maxAgeDays, 0],
+      [maxAgeDays, 0],
+      [maxAgeDays, 0],
+    ];
   }
 
-  const from = addDaysIso(-maxAgeDays);
-  return { fromDate: from, toDateExclusive: tomorrow, windowLabel: `between ${from} and ${today}` };
+  const startIdx = (roundIndex * workerCount) % slices.length;
+  const out: DiscoveryWindow[] = [];
+  for (let i = 0; i < workerCount; i++) {
+    const [startDaysAgo, endDaysAgo] = slices[(startIdx + i) % slices.length];
+    out.push(makeWindow(startDaysAgo, endDaysAgo));
+  }
+  return out;
+}
+
+function buildFromExclusionClause(
+  overLimitHandles: string[],
+  overRepresentedHandles: string[],
+  maxFollowers: number | null,
+  roundIndex: number,
+  workerSlot: number,
+): string {
+  const safeClean = (list: string[]) =>
+    list
+      .map((h) => h.trim().replace(/^@+/, "").toLowerCase())
+      .filter((h) => /^[a-z0-9_]{1,15}$/.test(h));
+
+  const primary = maxFollowers !== null ? safeClean(overLimitHandles) : safeClean(overRepresentedHandles);
+  const secondary = maxFollowers !== null ? safeClean(overRepresentedHandles) : [];
+
+  // Always block the top 6 most-frequent over-limit accounts hogging X Top 10 slots,
+  // and rotate the remaining 4 slots across rounds/workers to keep peeling off big accounts.
+  const selected: string[] = [];
+  const seen = new Set<string>();
+  const addHandle = (h: string) => {
+    if (seen.has(h) || selected.length >= 10) return;
+    seen.add(h);
+    selected.push(h);
+  };
+
+  for (const h of primary.slice(0, 6)) addHandle(h);
+  const rotatingPool = [...primary.slice(6), ...secondary];
+  if (rotatingPool.length > 0) {
+    const offset = (roundIndex * 3 + workerSlot * 2) % rotatingPool.length;
+    for (let i = 0; i < rotatingPool.length && selected.length < 10; i++) {
+      addHandle(rotatingPool[(offset + i) % rotatingPool.length]);
+    }
+  }
+
+  // Keep exclusion clause compact (< 170 chars) so X keyword queries never hit length limits
+  const parts: string[] = [];
+  let charLen = 0;
+  for (const h of selected) {
+    const token = `-from:${h}`;
+    if (charLen + token.length + 1 > 170) break;
+    parts.push(token);
+    charLen += token.length + 1;
+  }
+  return parts.join(" ");
 }
 
 function buildTopicDiscoveryPrompt(
@@ -301,78 +383,89 @@ function buildTopicDiscoveryPrompt(
   filters: SearchFilters,
   excludePostIds: string[],
   excludeHandles: string[],
+  fromExclusionClause: string,
   roundIndex: number,
+  workerSlot: number,
   windowLabel: string,
   today: string,
 ): { system: string; user: string } {
   const minViewsHint = filters.minViews ?? 10000;
   const maxFollowersHint = filters.maxFollowers ?? 10000;
   const highBreakout = (filters.minRatio ?? 0) >= 15 || minViewsHint >= 10000;
-  const favesTop = highBreakout ? 800 : 200;
-  const favesSub = highBreakout ? 450 : 100;
-  const favesMid = highBreakout ? 350 : 80;
-  const favesLow = highBreakout ? 200 : 40;
   const cleanQ = query.trim().replace(/"/g, "");
   const qTerm = /\s/.test(cleanQ) ? `"${cleanQ}"` : cleanQ;
+  const exclSuffix = fromExclusionClause
+    ? `${fromExclusionClause} -is:retweet -is:reply`
+    : `-is:retweet -is:reply`;
+
+  const favesHigh = highBreakout ? 450 : 180;
+  const favesUpperMid = highBreakout ? 300 : 120;
+  const favesMid = highBreakout ? 220 : 80;
+  const favesSweet = highBreakout ? 120 : 40;
 
   const bookmarkHint = filters.requireBookmarksGtLikes
     ? "PRIORITIZE high-save posts where bookmarks > likes (breakout teardowns, resource lists, hacks, tools, workflows, guides, case studies)."
     : "Look for high-engagement breakout posts with strong views and saves.";
 
-  const angleStrategies = [
-    `Round A (PURE HIGH-VIRALITY TOPIC + CORE SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Do NOT force extra words like "guide" or "checklist" onto the main topic query:
-  1. \`${qTerm} min_faves:${favesTop} -is:retweet -is:reply\`
-  2. Pick the #1 most important specific sub-topic / technique in "${cleanQ}" (e.g. for SEO: \`backlinks\`) with \`min_faves:${favesSub} -is:retweet -is:reply\`
-  3. Pick the #2 most important specific tool / platform / concept in "${cleanQ}" (e.g. for SEO: \`"Google Search Console"\`) with \`min_faves:${favesMid} -is:retweet -is:reply\`
-  4. Pick the #3 high-intent sub-topic in "${cleanQ}" (e.g. for SEO: \`"organic traffic"\`) with \`min_faves:${favesSub} -is:retweet -is:reply\`
-  5. \`${qTerm} bookmark min_faves:${favesMid} -is:retweet -is:reply\``,
-    `Round B (BREAKOUT HACKS, FREE RESOURCES & FRESH SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each):
-  1. \`${qTerm} min_faves:${favesMid} -is:retweet -is:reply\`
-  2. \`${qTerm} free min_faves:${favesSub} -is:retweet -is:reply\`
-  3. \`${qTerm} (hack OR trick) min_faves:${favesMid} -is:retweet -is:reply\`
-  4. Pick a fresh practitioner sub-topic in "${cleanQ}" with \`min_faves:${favesSub} -is:retweet -is:reply\`
-  5. Pick a second fresh practitioner sub-topic in "${cleanQ}" with \`min_faves:${favesMid} -is:retweet -is:reply\``,
-    `Round C (GUIDES, FRAMEWORKS & SEMANTIC SWEEP): Call ALL 5 SHORT searches TOGETHER in your FIRST turn (mode Top, count=10 each):
-  1. \`${qTerm} guide min_faves:${favesMid} -is:retweet -is:reply\`
-  2. \`${qTerm} (checklist OR workflow) min_faves:${favesMid} -is:retweet -is:reply\`
-  3. \`${qTerm} "step by step" min_faves:${favesLow} -is:retweet -is:reply\`
-  4. Pick a specific tactical sub-niche in "${cleanQ}" with \`min_faves:${favesMid} -is:retweet -is:reply\`
-  5. x_semantic_search with a strictly on-topic query purely about "${cleanQ}" tactics, tools, and lessons learned`,
-    `Round D (MID-TIER VIRAL SWEEP & ADJACENT SUB-NICHES): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each):
-  1. \`${qTerm} min_faves:${favesLow} -is:retweet -is:reply\`
-  2. \`${qTerm} (template OR prompt OR playbook) min_faves:${favesLow} -is:retweet -is:reply\`
-  3. Pick 3 distinct lesser-explored sub-topics or tools in "${cleanQ}" each with \`min_faves:${favesLow} -is:retweet -is:reply\``,
+  const deeperRoundNote =
+    roundIndex > 0
+      ? ` This is discovery pass #${roundIndex + 1}: choose DIFFERENT practitioner sub-topics, tools, and angles than generic head terms so we uncover brand-new posts.`
+      : "";
+
+  // 3 complementary worker strategies run in parallel on every click:
+  // - Slot 0: High-virality pure topic + core domain sub-topics (catches 100K-2M view viral breakouts)
+  // - Slot 1: Breakout resources, free tools, hacks & practitioner sub-topics (catches 60K-500K breakouts)
+  // - Slot 2: Small-account sweet spot (100-250 likes / 300-1K bookmarks: guides, workflows, long-tail sub-niches)
+  const workerStrategies = [
+    `Worker Strategy 1 (HIGH-VIRALITY PURE TOPIC + CORE SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Include the EXACT exclusion suffix verbatim in every query:
+  1. \`${qTerm} min_faves:${favesHigh} ${exclSuffix}\`
+  2. Pick the #1 highest-volume specific sub-topic / technique in "${cleanQ}" (e.g. for SEO: \`backlinks\`) with \`min_faves:${favesUpperMid} ${exclSuffix}\`
+  3. Pick the #2 most important specific tool / platform / concept in "${cleanQ}" (e.g. for SEO: \`"Google Search Console"\`) with \`min_faves:${favesMid} ${exclSuffix}\`
+  4. Pick the #3 high-intent practitioner sub-topic in "${cleanQ}" (e.g. for SEO: \`"organic traffic"\`) with \`min_faves:${favesUpperMid} ${exclSuffix}\`
+  5. \`${qTerm} bookmark min_faves:${favesMid} ${exclSuffix}\``,
+    `Worker Strategy 2 (BREAKOUT RESOURCES, HACKS & SECONDARY SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Include the EXACT exclusion suffix verbatim in every query:
+  1. \`${qTerm} min_faves:${favesUpperMid} ${exclSuffix}\`
+  2. \`${qTerm} free min_faves:${favesMid} ${exclSuffix}\`
+  3. \`${qTerm} (hack OR trick OR secret) min_faves:${favesMid} ${exclSuffix}\`
+  4. Pick a distinct practitioner sub-niche in "${cleanQ}" (e.g. for SEO: \`"local SEO"\` or \`"programmatic SEO"\`) with \`min_faves:${favesMid} ${exclSuffix}\`
+  5. Pick a second distinct practitioner sub-topic in "${cleanQ}" (e.g. for SEO: \`"keyword research"\` or \`"technical SEO"\`) with \`min_faves:${favesMid} ${exclSuffix}\``,
+    `Worker Strategy 3 (SMALL-CREATOR SWEET SPOT: GUIDES, FRAMEWORKS & LONG-TAIL SUB-NICHES): Small <5K accounts with >20:1 ratios often have 100-350 likes and 300-1,200 bookmarks! Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Include the EXACT exclusion suffix verbatim in every query:
+  1. \`${qTerm} (guide OR checklist OR workflow) min_faves:${favesSweet} ${exclSuffix}\`
+  2. \`${qTerm} (playbook OR framework OR template) min_faves:${favesSweet} ${exclSuffix}\`
+  3. \`${qTerm} "step by step" min_faves:${favesSweet} ${exclSuffix}\`
+  4. Pick a specific tactical sub-niche or tool in "${cleanQ}" (e.g. for SEO: \`"rank on Google"\` or \`"Google rankings"\`) with \`min_faves:${favesSweet} ${exclSuffix}\`
+  5. Pick a fifth niche angle or emerging trend in "${cleanQ}" (e.g. for SEO: \`"AI SEO"\` or \`"AEO"\`) with \`min_faves:${favesSweet} ${exclSuffix}\``,
   ];
 
-  const strategy = angleStrategies[roundIndex % angleStrategies.length];
+  const strategy = workerStrategies[(workerSlot + roundIndex) % workerStrategies.length];
   const excludedIdsNote =
     excludePostIds.length > 0
-      ? `\nDO NOT RETURN ANY OF THESE ALREADY-DISCOVERED POST IDs (actively find NEW posts instead):\n${excludePostIds.slice(0, 60).join(", ")}`
+      ? `\nDO NOT RETURN ANY OF THESE ALREADY-DISCOVERED POST IDs (actively pick NEW unseen posts instead):\n${excludePostIds.slice(0, 60).join(", ")}`
       : "";
   const excludedHandlesNote =
     excludeHandles.length > 0
-      ? `\nPrefer discovering posts from creators NOT in this already-seen list unless they have a brand-new unseen post: ${excludeHandles.slice(0, 25).map((h) => `@${h}`).join(", ")}`
+      ? `\nPrefer discovering posts from creators NOT in this already-seen list unless they have a brand-new unseen post: ${excludeHandles.slice(0, 20).map((h) => `@${h}`).join(", ")}`
       : "";
 
   const system = [
-    "You discover breakout public X posts genuinely about the user's topic using x_keyword_search and x_semantic_search.",
+    "You discover breakout public X posts genuinely about the user's topic using x_keyword_search.",
     "STRICT RULES:",
-    "1. Return ONLY real posts returned by your X search tools in this request. NEVER invent, guess, or recall any post, URL, text, timestamp, media URL, or metric.",
-    "2. SPEED RULE: Issue ALL 5 search tool calls in parallel in your FIRST turn, then immediately output the final JSON. Do NOT call x_user_search or x_thread_fetch.",
-    "3. X SEARCH SYNTAX RULE: Keep every x_keyword_search query SHORT. Quote multi-word topics. Always wrap any OR group in parentheses.",
-    `4. STAY STRICTLY ON-TOPIC for "${cleanQ}": ONLY include posts whose main subject is genuinely "${cleanQ}" (or its direct sub-topics). Discard off-topic viral posts (e.g. YouTube growth, gaming, politics, sports, prayers, unrelated crypto/news).`,
-    `5. Aim for high-reach breakout posts (especially 50,000+ to 1,000,000+ views, >${minViewsHint.toLocaleString()} views) from independent creators (preferring <${maxFollowersHint.toLocaleString()} followers over giant media outlets/brands). ${bookmarkHint}`,
-    "6. Return up to 30 distinct genuine ON-TOPIC posts returned by your searches, ordering high-view posts with bookmarks > likes FIRST. Do NOT drop genuine on-topic posts because of unknown follower counts — our server verifies exact follower counts in the next step and saves every discovered post.",
+    "1. Return ONLY real posts returned by your x_keyword_search tool calls in this request. NEVER invent, guess, or recall any post, URL, text, timestamp, media URL, or metric.",
+    "2. SPEED RULE: Issue ALL 5 x_keyword_search calls in parallel in your FIRST turn, then IMMEDIATELY output the final JSON. Do NOT make follow-up searches, and do NOT call x_user_search or x_thread_fetch.",
+    "3. X SEARCH SYNTAX RULE: Keep every x_keyword_search query SHORT. Quote multi-word phrases. Wrap OR groups in parentheses. Match the language of the user's query (for English queries, include `lang:en` in each x_keyword_search query). Preserve the provided `-from:... -is:retweet -is:reply` suffix verbatim.",
+    `4. STAY STRICTLY ON-TOPIC for "${cleanQ}": ONLY include posts whose main subject is genuinely "${cleanQ}" (or its direct sub-topics). Discard off-topic viral posts (gaming, politics, sports, prayers, unrelated crypto/news, generic unrelated AI demos).`,
+    `5. Aim for high-reach breakout posts (>${minViewsHint.toLocaleString()} views) from independent creators (preferring <${maxFollowersHint.toLocaleString()} followers over giant media outlets/brands). ${bookmarkHint}`,
+    "6. Return up to 25 distinct genuine ON-TOPIC posts returned by your searches, ordering high-view posts with bookmarks > likes FIRST. Do NOT drop genuine on-topic posts because of unknown follower counts — our server verifies exact follower counts in the next step and saves every discovered post.",
     "7. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown. NEVER estimate or round.",
-    "8. Copy each post's EXACT post_id and url verbatim from the SAME tool result item as its author_handle and text (never swap IDs across rows), skip replies to other accounts, copy text word-for-word (up to 1,000 chars), exact https://pbs.twimg.com/... media_urls if shown (otherwise []), and exact https://pbs.twimg.com/profile_images/... author_avatar_url if shown (otherwise null).",
+    "8. Copy each post's EXACT post_id and url verbatim from the SAME tool result item as its author_handle and text (never swap IDs across rows), skip replies to other accounts, copy text word-for-word (up to 1,000 chars; if a post is an X Article link like https://x.com/i/article/..., include the article's title/headline and snippet alongside the link if shown), exact https://pbs.twimg.com/... media_urls if shown (otherwise []), and exact https://pbs.twimg.com/profile_images/... author_avatar_url if shown (otherwise null).",
   ].join("\n");
 
   const user = [
-    `Today is ${today} (UTC). Search X for fresh, genuinely on-topic, high-performing breakout posts about "${cleanQ}" published ${windowLabel}.`,
+    `Today is ${today} (UTC). Search X for fresh, genuinely on-topic, high-performing breakout posts about "${cleanQ}" published ${windowLabel}.${deeperRoundNote}`,
     strategy,
     excludedIdsNote,
     excludedHandlesNote,
-    `Return up to 30 distinct genuine ON-TOPIC posts with exact transcribed metrics (putting high-view posts with bookmarks > likes first) so all discovered posts are saved to the shared database.`,
+    `Return up to 25 distinct genuine ON-TOPIC posts with exact transcribed metrics (putting high-view posts with bookmarks > likes first) so all discovered posts are saved to the shared database.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -564,6 +657,8 @@ export async function discoverOutliersWithGrok(params: {
   filters: SearchFilters;
   excludePostIds: string[];
   excludeHandles?: string[];
+  overLimitHandles?: string[];
+  overRepresentedHandles?: string[];
   roundIndex?: number;
   hasRecentPosts?: boolean;
 }): Promise<DiscoveryResult> {
@@ -573,60 +668,127 @@ export async function discoverOutliersWithGrok(params: {
     filters,
     excludePostIds,
     excludeHandles = [],
+    overLimitHandles = [],
+    overRepresentedHandles = [],
     roundIndex = 0,
     hasRecentPosts = false,
   } = params;
   const maxAgeDays = filters.maxAgeDays;
   const today = addDaysIso(0);
   const creatorFromDate = maxAgeDays !== null ? addDaysIso(-maxAgeDays) : null;
-  const topicWindow = pickDiscoveryDateWindow(maxAgeDays, roundIndex, hasRecentPosts);
-
-  const prompt = creatorHandle
-    ? buildCreatorDiscoveryPrompt(creatorHandle, excludePostIds, creatorFromDate, today, filters.baselinePosts)
-    : buildTopicDiscoveryPrompt(
-        query,
-        filters,
-        excludePostIds,
-        excludeHandles,
-        roundIndex,
-        topicWindow.windowLabel,
-        today,
-      );
 
   // Step A: Discover real posts via Grok x_search (never set allowed_x_handles on tool).
-  // For topic searches, pass the explicit tool-level from_date/to_date slice so "Any time" and older ranges
-  // genuinely reach historical months/years instead of repeating X Top's last-30-day bias.
-  // For creator searches, omit tool-level from_date so we gather an unbiased last-50-posts baseline.
-  const xSearchTool: Record<string, unknown> = {
-    type: "x_search",
-    enable_image_understanding: false,
-    enable_video_understanding: false,
-  };
-  if (!creatorHandle && topicWindow.fromDate && topicWindow.toDateExclusive) {
-    xSearchTool.from_date = topicWindow.fromDate;
-    xSearchTool.to_date = topicWindow.toDateExclusive;
-  }
+  // - Creator search: single multi-turn call paging through the creator's timeline for an unbiased 50-post baseline.
+  // - Topic search: 3 parallel Step-A workers simultaneously sweeping 3 date slices and 3 complementary strategies
+  //   (15 x_keyword_search calls total) while dynamically excluding known over-limit (>= maxFollowers) accounts
+  //   with -from:handle so X Top 10 slots surface smaller breakout creators.
+  let rawPosts: RawDiscoveredPost[] = [];
 
-  const stepA = await callGrokResponses<{ posts: RawDiscoveredPost[] }>({
-    model: DEFAULT_MODEL,
-    tools: [xSearchTool],
-    tool_choice: "auto",
-    max_turns: creatorHandle ? 6 : 3,
-    temperature: 0.4,
-    top_p: 0.95,
-    max_output_tokens: creatorHandle ? 28000 : 20000,
-    text: {
-      format: {
-        type: "json_schema",
-        name: "discovered_posts",
-        schema: POSTS_JSON_SCHEMA,
+  if (creatorHandle) {
+    const prompt = buildCreatorDiscoveryPrompt(
+      creatorHandle,
+      excludePostIds,
+      creatorFromDate,
+      today,
+      filters.baselinePosts,
+    );
+    const stepA = await callGrokResponses<{ posts: RawDiscoveredPost[] }>({
+      model: DEFAULT_MODEL,
+      tools: [
+        {
+          type: "x_search",
+          enable_image_understanding: false,
+          enable_video_understanding: false,
+        },
+      ],
+      tool_choice: "auto",
+      max_turns: 6,
+      temperature: 0.4,
+      top_p: 0.95,
+      max_output_tokens: 28000,
+      text: {
+        format: {
+          type: "json_schema",
+          name: "discovered_posts",
+          schema: POSTS_JSON_SCHEMA,
+        },
       },
-    },
-    input: [
-      { role: "system", content: prompt.system },
-      { role: "user", content: prompt.user },
-    ],
-  });
+      input: [
+        { role: "system", content: prompt.system },
+        { role: "user", content: prompt.user },
+      ],
+    });
+    rawPosts = stepA.posts ?? [];
+  } else {
+    const workerWindows = pickDiscoveryDateWindows(maxAgeDays, roundIndex, hasRecentPosts, 3);
+    const settled = await Promise.allSettled(
+      workerWindows.map((win, slot) => {
+        const fromExcl = buildFromExclusionClause(
+          overLimitHandles,
+          overRepresentedHandles,
+          filters.maxFollowers,
+          roundIndex,
+          slot,
+        );
+        const prompt = buildTopicDiscoveryPrompt(
+          query,
+          filters,
+          excludePostIds,
+          excludeHandles,
+          fromExcl,
+          roundIndex,
+          slot,
+          win.windowLabel,
+          today,
+        );
+        const xSearchTool: Record<string, unknown> = {
+          type: "x_search",
+          enable_image_understanding: false,
+          enable_video_understanding: false,
+        };
+        if (win.fromDate && win.toDateExclusive) {
+          xSearchTool.from_date = win.fromDate;
+          xSearchTool.to_date = win.toDateExclusive;
+        }
+        return callGrokResponses<{ posts: RawDiscoveredPost[] }>(
+          {
+            model: DEFAULT_MODEL,
+            tools: [xSearchTool],
+            tool_choice: "auto",
+            max_turns: 2,
+            temperature: 0.35,
+            top_p: 0.95,
+            max_output_tokens: 13000,
+            text: {
+              format: {
+                type: "json_schema",
+                name: "discovered_posts",
+                schema: POSTS_JSON_SCHEMA,
+              },
+            },
+            input: [
+              { role: "system", content: prompt.system },
+              { role: "user", content: prompt.user },
+            ],
+          },
+          90_000,
+        );
+      }),
+    );
+
+    let firstError: unknown = null;
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled") {
+        rawPosts.push(...(outcome.value.posts ?? []));
+      } else {
+        console.error("Topic discovery worker error:", outcome.reason);
+        if (!firstError) firstError = outcome.reason;
+      }
+    }
+    if (rawPosts.length === 0 && firstError) {
+      throw firstError instanceof Error ? firstError : new Error("Live X discovery failed");
+    }
+  }
 
   // Clean, validate, and deduplicate raw posts returned by Step A
   const seenInBatch = new Set<string>();
@@ -657,7 +819,7 @@ export async function discoverOutliersWithGrok(params: {
     }
   }
 
-  for (const raw of stepA.posts ?? []) {
+  for (const raw of rawPosts) {
     const postId = extractPostId(raw.post_id, raw.url);
     const handle = normalizeHandle(raw.author_handle);
     if (!postId || !handle) continue;
