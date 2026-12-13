@@ -432,6 +432,7 @@ export async function searchDatabaseOutliers(params: {
     author_followers: typeof row.author_followers === "number" ? row.author_followers : null,
     post_text: String(row.post_text),
     post_language: typeof row.post_language === "string" ? row.post_language : null,
+    is_article: row.is_article === true,
     media_urls: Array.isArray(row.media_urls) ? (row.media_urls as string[]) : [],
     posted_at: String(row.posted_at),
     views: typeof row.views === "number" ? row.views : null,

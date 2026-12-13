@@ -59,6 +59,7 @@ export interface OutlierPost {
   author_followers: number | null;
   post_text: string;
   post_language?: string | null;
+  is_article?: boolean;
   media_urls: string[];
   posted_at: string;
   views: number | null;

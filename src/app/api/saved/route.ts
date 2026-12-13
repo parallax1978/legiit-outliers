@@ -33,7 +33,7 @@ export async function GET() {
           created_at,
           post:outliers_posts (
             id, x_post_id, x_url, author_handle, author_name, author_avatar_url,
-            author_followers, post_text, media_urls, posted_at, views, likes,
+            author_followers, post_text, post_language, is_article, media_urls, posted_at, views, likes,
             bookmarks, replies, reposts, views_to_followers_ratio, discovered_at
           )
         `,

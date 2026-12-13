@@ -85,7 +85,7 @@ function parseJsonSafe<T>(text: string): T {
   throw new Error("Could not parse structured response from Grok");
 }
 
-async function callGrokResponses<T>(payload: Record<string, unknown>, timeoutMs = 120_000): Promise<T> {
+async function callGrokRawText(payload: Record<string, unknown>, timeoutMs = 120_000): Promise<string> {
   const apiKey = process.env.XAI_API_KEY;
   if (!apiKey) {
     throw new Error("XAI_API_KEY is not configured on the server");
@@ -129,10 +129,15 @@ async function callGrokResponses<T>(payload: Record<string, unknown>, timeoutMs 
     if (!outputText) {
       throw new Error(`Grok returned no text output (status: ${data.status ?? "unknown"})`);
     }
-    return parseJsonSafe<T>(outputText);
+    return outputText;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function callGrokResponses<T>(payload: Record<string, unknown>, timeoutMs = 120_000): Promise<T> {
+  const outputText = await callGrokRawText(payload, timeoutMs);
+  return parseJsonSafe<T>(outputText);
 }
 
 const POSTS_JSON_SCHEMA = {
@@ -205,6 +210,100 @@ const PROFILES_JSON_SCHEMA = {
     },
   },
 };
+
+const X_ARTICLE_URL_REGEX = /https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/i\/article\/\d+/i;
+
+export function isXArticleStubText(text: string): boolean {
+  if (!X_ARTICLE_URL_REGEX.test(text)) return false;
+  const nonUrl = text.replace(/https?:\/\/\S+/gi, "").trim();
+  return nonUrl.length < 60;
+}
+
+/**
+ * Fetches full verbatim body text for bare `https://x.com/i/article/...` posts via Grok `x_thread_fetch`
+ * using plain-text output (3-4x faster than grammar-constrained JSON on long articles) so X Articles
+ * show readable previews, support the in-app reader modal, embed accurately, and get exact languages.
+ */
+export async function hydrateXArticleStubs(
+  items: Array<{ x_post_id: string; author_handle: string }>,
+): Promise<Map<string, { text: string; lang: string | null }>> {
+  const result = new Map<string, { text: string; lang: string | null }>();
+  if (items.length === 0) return result;
+
+  const uniqueItems = Array.from(new Map(items.map((i) => [i.x_post_id, i])).values());
+  let cursor = 0;
+  const concurrency = Math.min(6, uniqueItems.length);
+
+  async function runSingleWorker() {
+    while (cursor < uniqueItems.length) {
+      const item = uniqueItems[cursor++];
+      try {
+        const rawText = await callGrokRawText(
+          {
+            model: DEFAULT_MODEL,
+            tools: [
+              {
+                type: "x_search",
+                enable_image_understanding: false,
+                enable_video_understanding: false,
+              },
+            ],
+            tool_choice: "auto",
+            max_turns: 2,
+            temperature: 0.0,
+            max_output_tokens: 9000,
+            input: [
+              {
+                role: "system",
+                content:
+                  "Call x_thread_fetch for the requested X post ID. Then output ONLY the verbatim full text of the main X post / X Article (no intro, no commentary, no markdown code fence, preserve paragraph breaks; NEVER summarize or invent). If x_thread_fetch fails or returns only a bare URL, output exactly: UNAVAILABLE",
+              },
+              {
+                role: "user",
+                content: `x_thread_fetch post_id=${item.x_post_id} (https://x.com/${item.author_handle}/status/${item.x_post_id})`,
+              },
+            ],
+          },
+          42_000,
+        );
+
+        const cleaned = cleanText(rawText);
+        if (
+          !cleaned ||
+          /^UNAVAILABLE\b/i.test(cleaned) ||
+          cleaned.length < 40 ||
+          isXArticleStubText(cleaned)
+        ) {
+          continue;
+        }
+        result.set(item.x_post_id, {
+          text: cleaned.slice(0, 40_000),
+          lang: null,
+        });
+      } catch (err) {
+        console.error(`X Article hydration error for ${item.x_post_id}:`, err);
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => runSingleWorker()));
+
+  // Expand any t.co links inside hydrated article bodies
+  if (result.size > 0) {
+    const entries = Array.from(result.entries());
+    const expanded = await expandTcoLinksInTexts(
+      entries.map(([x_post_id, v]) => ({ x_post_id, post_text: v.text })),
+    ).catch(() => entries.map(([, v]) => v.text));
+    for (let i = 0; i < entries.length; i++) {
+      const [pid, val] = entries[i];
+      if (expanded[i]) {
+        result.set(pid, { ...val, text: expanded[i].slice(0, 40_000) });
+      }
+    }
+  }
+
+  return result;
+}
 
 function addDaysIso(daysOffset: number): string {
   return new Date(Date.now() + daysOffset * 86_400_000).toISOString().slice(0, 10);
@@ -884,12 +983,15 @@ export async function discoverOutliersWithGrok(params: {
     };
   }
 
-  // Verify every post ID against X public oEmbed, look up creator follower counts, AND expand t.co links in parallel!
+  // Verify every post ID against X public oEmbed, look up creator follower counts, expand t.co links,
+  // AND hydrate any bare https://x.com/i/article/... stubs via x_thread_fetch — all in parallel!
   const handlesToLookup = [...new Set(validCandidates.map((c) => c.author_handle))];
-  const [verifiedRaw, profileMap, expandedAllTexts] = await Promise.all([
+  const articleStubs = validCandidates.filter((c) => isXArticleStubText(c.post_text));
+  const [verifiedRaw, profileMap, expandedAllTexts, hydratedArticles] = await Promise.all([
     filterVerifiedCandidates(validCandidates),
     lookupCreatorProfiles(handlesToLookup),
     expandTcoLinksInTexts(validCandidates).catch(() => validCandidates.map((c) => c.post_text)),
+    hydrateXArticleStubs(articleStubs).catch(() => new Map<string, { text: string; lang: string | null }>()),
   ]);
 
   const expandedByPostId = new Map<string, string>();
@@ -901,11 +1003,16 @@ export async function discoverOutliersWithGrok(params: {
 
   const verifiedCandidates = verifiedRaw.map((c) => {
     const sfMs = snowflakeTimestampMs(c.x_post_id);
-    const finalText = expandedByPostId.get(c.x_post_id) ?? c.post_text;
+    const hydrated = hydratedArticles.get(c.x_post_id);
+    const isArticle = Boolean(hydrated) || isXArticleStubText(c.post_text);
+    const finalText = hydrated?.text ?? expandedByPostId.get(c.x_post_id) ?? c.post_text;
+    const langHint = hydrated?.lang ?? c.lang_hint;
     return {
       ...c,
       post_text: finalText,
-      post_language: detectPostLanguage(finalText, c.lang_hint),
+      is_article: isArticle,
+      was_hydrated_article: Boolean(hydrated),
+      post_language: detectPostLanguage(finalText, langHint),
       posted_at: sfMs !== null ? new Date(sfMs).toISOString() : c.posted_at,
     };
   });
@@ -926,14 +1033,14 @@ export async function discoverOutliersWithGrok(params: {
   const candidateIds = verifiedCandidates.map((c) => c.x_post_id);
   const { data: existingRows } = await admin
     .from("outliers_posts")
-    .select("x_post_id, author_followers, embedding")
+    .select("x_post_id, author_followers, post_text, embedding")
     .in("x_post_id", candidateIds);
 
-  const existingIdSet = new Set((existingRows ?? []).map((r) => r.x_post_id));
+  const existingById = new Map((existingRows ?? []).map((r) => [r.x_post_id, r]));
 
   // Separate truly new verified posts vs existing verified posts
-  const newCandidates = verifiedCandidates.filter((c) => !existingIdSet.has(c.x_post_id));
-  const existingCandidates = verifiedCandidates.filter((c) => existingIdSet.has(c.x_post_id));
+  const newCandidates = verifiedCandidates.filter((c) => !existingById.has(c.x_post_id));
+  const existingCandidates = verifiedCandidates.filter((c) => existingById.has(c.x_post_id));
 
   // Generate 384-dim semantic embeddings for all new candidates via outliers-embed Edge Function
   let newEmbeddings: Array<number[] | null> = [];
@@ -958,6 +1065,7 @@ export async function discoverOutliersWithGrok(params: {
       author_followers: prof?.followers ?? null,
       post_text: c.post_text,
       post_language: c.post_language,
+      is_article: c.is_article,
       media_urls: c.media_urls,
       posted_at: c.posted_at,
       views: c.views,
@@ -977,7 +1085,7 @@ export async function discoverOutliersWithGrok(params: {
       .from("outliers_posts")
       .upsert(rowsToInsert, { onConflict: "x_post_id", ignoreDuplicates: false })
       .select(
-        "id, x_post_id, x_url, author_handle, author_name, author_avatar_url, author_followers, post_text, post_language, media_urls, posted_at, views, likes, bookmarks, replies, reposts, views_to_followers_ratio, discovered_at",
+        "id, x_post_id, x_url, author_handle, author_name, author_avatar_url, author_followers, post_text, post_language, is_article, media_urls, posted_at, views, likes, bookmarks, replies, reposts, views_to_followers_ratio, discovered_at",
       );
 
     if (insertError) {
@@ -992,10 +1100,27 @@ export async function discoverOutliersWithGrok(params: {
   }
 
   // Opportunistically refresh fresh metrics on verified existing candidates that reappeared
+  // (and upgrade any previously stored bare X Article stub with newly hydrated text + embedding).
   if (existingCandidates.length > 0) {
+    const upgradeableArticles = existingCandidates.filter((c) => {
+      const prev = existingById.get(c.x_post_id);
+      return c.was_hydrated_article && prev && isXArticleStubText(prev.post_text ?? "");
+    });
+    const upgradeEmbedMap = new Map<string, string>();
+    if (upgradeableArticles.length > 0) {
+      const vecs = await embedTexts(upgradeableArticles.map((c) => c.post_text)).catch(() => []);
+      for (let i = 0; i < upgradeableArticles.length; i++) {
+        if (vecs[i]) upgradeEmbedMap.set(upgradeableArticles[i].x_post_id, toPgVector(vecs[i]!));
+      }
+    }
+
     await Promise.all(
       existingCandidates.map((c) => {
         const prof = profileMap.get(c.author_handle);
+        const prev = existingById.get(c.x_post_id);
+        const shouldUpgradeText = Boolean(
+          c.was_hydrated_article && prev && isXArticleStubText(prev.post_text ?? ""),
+        );
         return admin
           .from("outliers_posts")
           .update({
@@ -1004,6 +1129,9 @@ export async function discoverOutliersWithGrok(params: {
             bookmarks: c.bookmarks,
             replies: c.replies,
             reposts: c.reposts,
+            post_text: shouldUpgradeText ? c.post_text : undefined,
+            is_article: c.is_article ? true : undefined,
+            embedding: shouldUpgradeText ? upgradeEmbedMap.get(c.x_post_id) : undefined,
             post_language: c.post_language ?? undefined,
             author_followers: prof?.followers ?? undefined,
             author_avatar_url: prof?.avatar_url ?? c.author_avatar_url ?? undefined,
