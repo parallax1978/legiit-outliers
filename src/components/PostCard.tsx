@@ -173,7 +173,24 @@ export function PostCard({
 
         {/* Post Content */}
         <div className="mt-3.5 text-[14.5px] leading-[1.6] text-[#0F172A] whitespace-pre-line break-words [overflow-wrap:anywhere]">
-          {displayedText}
+          {displayedText.split(/(https?:\/\/[^\s<>"')]+)/g).map((part, idx) => {
+            if (!/^https?:\/\//i.test(part)) return part;
+            const cleanHref = part.replace(/[.,!?;:]+$/, "");
+            const trailing = part.slice(cleanHref.length);
+            return (
+              <span key={`${idx}-${cleanHref}`}>
+                <a
+                  href={cleanHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#8A12DC] hover:underline"
+                >
+                  {cleanHref}
+                </a>
+                {trailing}
+              </span>
+            );
+          })}
           {isLongText && (
             <button
               type="button"

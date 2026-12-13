@@ -1,5 +1,6 @@
 import { embedTexts, toPgVector } from "./embeddings";
 import { createAdminClient } from "./supabase/server";
+import { expandTcoLinksInTexts } from "./tco";
 import {
   canonicalXUrl,
   extractPostId,
@@ -597,13 +598,24 @@ export async function discoverOutliersWithGrok(params: {
 
   const existingIdSet = new Set((existingRows ?? []).map((r) => r.x_post_id));
 
-  // Look up follower counts for ALL candidate handles (uses 24h DB cache first, then batched x_user_search!)
-  const handlesToLookup = [...new Set(validCandidates.map((c) => c.author_handle))];
-  const profileMap = await lookupCreatorProfiles(handlesToLookup);
-
   // Separate truly new posts vs existing posts (we refresh metrics on existing posts if they reappeared, but count them accurately!)
   const newCandidates = validCandidates.filter((c) => !existingIdSet.has(c.x_post_id));
   const existingCandidates = validCandidates.filter((c) => existingIdSet.has(c.x_post_id));
+
+  // Look up follower counts AND expand any t.co short links in parallel (zero added wall-clock latency!)
+  const handlesToLookup = [...new Set(validCandidates.map((c) => c.author_handle))];
+  const [profileMap, expandedNewTexts] = await Promise.all([
+    lookupCreatorProfiles(handlesToLookup),
+    newCandidates.length > 0
+      ? expandTcoLinksInTexts(newCandidates).catch(() => newCandidates.map((c) => c.post_text))
+      : Promise.resolve<string[]>([]),
+  ]);
+
+  for (let i = 0; i < newCandidates.length; i++) {
+    if (expandedNewTexts[i]) {
+      newCandidates[i].post_text = expandedNewTexts[i].slice(0, 4000);
+    }
+  }
 
   // Generate 384-dim semantic embeddings for all new candidates via outliers-embed Edge Function
   let newEmbeddings: Array<number[] | null> = [];
