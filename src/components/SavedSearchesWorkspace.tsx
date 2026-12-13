@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, Clock, Search, Trash2 } from "lucide-react";
+import { normalizeLanguages } from "@/lib/language";
 import {
   defaultsForMode,
   describeFiltersSummary,
@@ -31,6 +32,10 @@ function normalizeSavedFilters(item: SavedSearch): { filters: SearchFilters; isC
         : item.filters.requireBookmarksGtLikes,
     maxAgeDays:
       item.filters?.maxAgeDays === undefined ? base.maxAgeDays : item.filters.maxAgeDays,
+    languages:
+      item.filters?.languages === undefined
+        ? base.languages
+        : normalizeLanguages(item.filters.languages),
     sortBy: item.filters?.sortBy ?? base.sortBy,
   };
   return { filters: f, isCreator };
@@ -54,6 +59,7 @@ function buildReopenUrl(item: SavedSearch): string {
   }
   sp.set("bmGtLikes", f.requireBookmarksGtLikes ? "1" : "0");
   sp.set("maxAgeDays", f.maxAgeDays === null ? "any" : String(f.maxAgeDays));
+  sp.set("langs", f.languages.length === 0 ? "any" : f.languages.join(","));
   sp.set("sortBy", f.sortBy);
   sp.set("fromSaved", "1");
   return `/search?${sp.toString()}`;

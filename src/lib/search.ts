@@ -1,4 +1,5 @@
 import { embedQuery, toPgVector } from "./embeddings";
+import { formatLanguagesSummary, normalizeLanguages } from "./language";
 import { createAdminClient } from "./supabase/server";
 import {
   formatCompactNumber,
@@ -147,6 +148,7 @@ type StoredMetricRow = {
   x_post_id: string;
   author_handle?: string | null;
   author_followers: number | null;
+  post_language?: string | null;
   views: number | null;
   likes: number | null;
   bookmarks: number | null;
@@ -175,6 +177,7 @@ function computeFilterDiagnostics(
   const reasons: string[] = [];
   const suggestedRelaxPatch: Partial<SearchFilters> = {};
   const medianViews = creatorProfile?.medianViews ?? null;
+  const selectedLangs = normalizeLanguages(filters.languages);
 
   const passFollowers = rows.filter(
     (r) =>
@@ -206,6 +209,11 @@ function computeFilterDiagnostics(
   const cutoffMs = filters.maxAgeDays !== null ? Date.now() - filters.maxAgeDays * 86_400_000 : null;
   const passAge = rows.filter(
     (r) => cutoffMs === null || (Number.isFinite(Date.parse(r.posted_at)) && Date.parse(r.posted_at) >= cutoffMs),
+  ).length;
+  const passLanguage = rows.filter(
+    (r) =>
+      selectedLangs.length === 0 ||
+      (typeof r.post_language === "string" && selectedLangs.includes(r.post_language.toLowerCase())),
   ).length;
 
   const ratios = rows
@@ -280,6 +288,13 @@ function computeFilterDiagnostics(
     reasons.push(`None of the ${rows.length} stored posts were published within the last ${filters.maxAgeDays} days`);
   }
 
+  if (selectedLangs.length > 0 && passLanguage === 0) {
+    suggestedRelaxPatch.languages = [];
+    reasons.push(
+      `None of the ${rows.length} stored posts match your language filter (${formatLanguagesSummary(selectedLangs)})`,
+    );
+  }
+
   // If individual filters each passed on different subsets, their combination still yielded 0:
   // give a specific explanation and relax active constraints so the 1-click button always reveals stored posts.
   if (Object.keys(suggestedRelaxPatch).length === 0) {
@@ -306,10 +321,12 @@ function computeFilterDiagnostics(
     if (filters.minRatio !== null) suggestedRelaxPatch.minRatio = null;
     if (filters.requireBookmarksGtLikes) suggestedRelaxPatch.requireBookmarksGtLikes = false;
     if (filters.maxAgeDays !== null) suggestedRelaxPatch.maxAgeDays = null;
+    if (selectedLangs.length > 0) suggestedRelaxPatch.languages = [];
   } else {
     // Also verify whether applying suggestedRelaxPatch alone yields > 0 posts; if not, relax remaining active filters
     const nextFilters: SearchFilters = { ...filters, ...suggestedRelaxPatch };
     const nextCutoff = nextFilters.maxAgeDays !== null ? Date.now() - nextFilters.maxAgeDays * 86_400_000 : null;
+    const nextLangs = normalizeLanguages(nextFilters.languages);
     const wouldMatch = rows.some((r) => {
       if (nextFilters.maxFollowers !== null && (r.author_followers === null || r.author_followers >= nextFilters.maxFollowers)) return false;
       if (nextFilters.minViews !== null && (r.views === null || r.views <= nextFilters.minViews)) return false;
@@ -323,6 +340,7 @@ function computeFilterDiagnostics(
       }
       if (nextFilters.requireBookmarksGtLikes && (r.bookmarks === null || r.likes === null || r.bookmarks <= r.likes)) return false;
       if (nextCutoff !== null && (!Number.isFinite(Date.parse(r.posted_at)) || Date.parse(r.posted_at) < nextCutoff)) return false;
+      if (nextLangs.length > 0 && (!r.post_language || !nextLangs.includes(r.post_language.toLowerCase()))) return false;
       return true;
     });
     if (!wouldMatch) {
@@ -332,6 +350,7 @@ function computeFilterDiagnostics(
       if (filters.minRatio !== null) suggestedRelaxPatch.minRatio = null;
       if (filters.requireBookmarksGtLikes) suggestedRelaxPatch.requireBookmarksGtLikes = false;
       if (filters.maxAgeDays !== null) suggestedRelaxPatch.maxAgeDays = null;
+      if (selectedLangs.length > 0) suggestedRelaxPatch.languages = [];
     }
   }
 
@@ -366,6 +385,7 @@ export async function searchDatabaseOutliers(params: {
   }
 
   const queryKey = trimmed.length > 0 ? normalizeSearchKey(trimmed, creatorHandle) : null;
+  const normalizedLanguages = normalizeLanguages(filters.languages);
 
   const [{ data: rpcRows, error: rpcError }, { count: totalLibraryPosts }, historyRes] =
     await Promise.all([
@@ -383,6 +403,7 @@ export async function searchDatabaseOutliers(params: {
         p_limit: limit,
         p_min_creator_multiple: mode === "creator" ? filters.minCreatorMultiple : null,
         p_baseline_posts: filters.baselinePosts,
+        p_languages: normalizedLanguages.length > 0 ? normalizedLanguages : null,
       }),
       admin.from("outliers_posts").select("id", { count: "exact", head: true }),
       queryKey
@@ -410,6 +431,7 @@ export async function searchDatabaseOutliers(params: {
     author_avatar_url: row.author_avatar_url ? String(row.author_avatar_url) : null,
     author_followers: typeof row.author_followers === "number" ? row.author_followers : null,
     post_text: String(row.post_text),
+    post_language: typeof row.post_language === "string" ? row.post_language : null,
     media_urls: Array.isArray(row.media_urls) ? (row.media_urls as string[]) : [],
     posted_at: String(row.posted_at),
     views: typeof row.views === "number" ? row.views : null,
@@ -440,7 +462,7 @@ export async function searchDatabaseOutliers(params: {
     const [{ data: allCreatorPosts, count: creatorPostCount }, { data: creatorRow }] = await Promise.all([
       admin
         .from("outliers_posts")
-        .select("x_post_id, author_followers, views, likes, bookmarks, views_to_followers_ratio, posted_at", {
+        .select("x_post_id, author_followers, post_language, views, likes, bookmarks, views_to_followers_ratio, posted_at", {
           count: "exact",
         })
         .ilike("author_handle", creatorHandle)
@@ -495,6 +517,7 @@ export async function searchDatabaseOutliers(params: {
       p_limit: 200,
       p_min_creator_multiple: null,
       p_baseline_posts: filters.baselinePosts,
+      p_languages: null,
     });
     const broaderList = (broaderMatches ?? []) as StoredMetricRow[];
     unfilteredMatchCount = Math.max(posts.length, broaderList.length);

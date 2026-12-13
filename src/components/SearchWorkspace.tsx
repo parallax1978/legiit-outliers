@@ -17,7 +17,9 @@ import {
   X,
 } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
+import { LanguagePicker } from "./LanguagePicker";
 import { PostCard } from "./PostCard";
+import { normalizeLanguages } from "@/lib/language";
 import {
   DEFAULT_CREATOR_FILTERS,
   DEFAULT_FILTERS,
@@ -52,6 +54,13 @@ function parseOptionalFloat(raw: string | null, fallback: number | null): number
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+function sameLanguages(a: readonly string[], b: readonly string[]): boolean {
+  const na = normalizeLanguages(a);
+  const nb = normalizeLanguages(b);
+  if (na.length !== nb.length) return false;
+  return na.every((code, idx) => code === nb[idx]);
+}
+
 function sameFilters(a: SearchFilters, b: SearchFilters): boolean {
   return (
     a.maxFollowers === b.maxFollowers &&
@@ -61,6 +70,7 @@ function sameFilters(a: SearchFilters, b: SearchFilters): boolean {
     a.baselinePosts === b.baselinePosts &&
     a.requireBookmarksGtLikes === b.requireBookmarksGtLikes &&
     a.maxAgeDays === b.maxAgeDays &&
+    sameLanguages(a.languages, b.languages) &&
     a.sortBy === b.sortBy
   );
 }
@@ -86,6 +96,14 @@ function filtersFromParams(params: URLSearchParams): SearchFilters {
   }
 
   const bmParam = params.get("bmGtLikes");
+  const langsParam = params.get("langs");
+  const parsedLanguages =
+    langsParam === null
+      ? base.languages
+      : langsParam === "any" || langsParam === ""
+        ? []
+        : normalizeLanguages(langsParam.split(","));
+
   const baselineParsed = parseOptionalInt(params.get("baseline"), base.baselinePosts);
   return {
     maxFollowers: parseOptionalInt(params.get("maxFollowers"), base.maxFollowers),
@@ -96,6 +114,7 @@ function filtersFromParams(params: URLSearchParams): SearchFilters {
     requireBookmarksGtLikes:
       bmParam === null ? base.requireBookmarksGtLikes : bmParam === "1",
     maxAgeDays: parseOptionalInt(params.get("maxAgeDays"), base.maxAgeDays),
+    languages: parsedLanguages,
     sortBy,
   };
 }
@@ -117,6 +136,8 @@ function buildSearchUrl(query: string, filters: SearchFilters, forceCreator: boo
   }
   sp.set("bmGtLikes", filters.requireBookmarksGtLikes ? "1" : "0");
   sp.set("maxAgeDays", filters.maxAgeDays === null ? "any" : String(filters.maxAgeDays));
+  const cleanLangs = normalizeLanguages(filters.languages);
+  sp.set("langs", cleanLangs.length === 0 ? "any" : cleanLangs.join(","));
   sp.set("sortBy", filters.sortBy);
   return `/search?${sp.toString()}`;
 }
@@ -623,12 +644,14 @@ export function SearchWorkspace() {
       filters.minViews !== null ||
       filters.minRatio !== null ||
       filters.requireBookmarksGtLikes ||
-      filters.maxAgeDays !== null
+      filters.maxAgeDays !== null ||
+      filters.languages.length > 0
     : filters.maxFollowers !== null ||
       filters.minViews !== null ||
       filters.minRatio !== null ||
       filters.requireBookmarksGtLikes ||
-      filters.maxAgeDays !== null;
+      filters.maxAgeDays !== null ||
+      filters.languages.length > 0;
 
   const isCustomFilters = isCreatorUi
     ? filters.minCreatorMultiple !== activeDefaults.minCreatorMultiple ||
@@ -637,12 +660,14 @@ export function SearchWorkspace() {
       filters.maxFollowers !== activeDefaults.maxFollowers ||
       filters.requireBookmarksGtLikes !== activeDefaults.requireBookmarksGtLikes ||
       filters.minViews !== activeDefaults.minViews ||
-      filters.minRatio !== activeDefaults.minRatio
+      filters.minRatio !== activeDefaults.minRatio ||
+      !sameLanguages(filters.languages, activeDefaults.languages)
     : filters.maxFollowers !== activeDefaults.maxFollowers ||
       filters.minViews !== activeDefaults.minViews ||
       filters.minRatio !== activeDefaults.minRatio ||
       filters.requireBookmarksGtLikes !== activeDefaults.requireBookmarksGtLikes ||
-      filters.maxAgeDays !== activeDefaults.maxAgeDays;
+      filters.maxAgeDays !== activeDefaults.maxAgeDays ||
+      !sameLanguages(filters.languages, activeDefaults.languages);
 
   const filterPanel = (
     <div className="mt-4 rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-card sm:p-5">
@@ -663,7 +688,7 @@ export function SearchWorkspace() {
       </div>
 
       {isCreatorUi ? (
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {/* Views vs Creator Median */}
           <div>
             <label htmlFor="filter-min-multiple" className="block text-xs font-semibold text-[#0F172A]">
@@ -758,6 +783,19 @@ export function SearchWorkspace() {
             </select>
           </div>
 
+          {/* Languages */}
+          <div>
+            <label htmlFor="filter-languages" className="block text-xs font-semibold text-[#0F172A]">
+              Languages
+            </label>
+            <LanguagePicker
+              id="filter-languages"
+              variant="panel"
+              value={filters.languages}
+              onChange={(languages) => applyFilterChange({ languages })}
+            />
+          </div>
+
           {/* Bookmarks vs Likes */}
           <div className="flex flex-col justify-between">
             <span className="block text-xs font-semibold text-[#0F172A]">Bookmarks vs. Likes</span>
@@ -773,7 +811,7 @@ export function SearchWorkspace() {
           </div>
         </div>
       ) : (
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {/* Max Followers */}
           <div>
             <label htmlFor="filter-max-followers" className="block text-xs font-semibold text-[#0F172A]">
@@ -871,6 +909,20 @@ export function SearchWorkspace() {
               <option value="365">Last 12 months</option>
               <option value="any">Any time</option>
             </select>
+          </div>
+
+          {/* Languages */}
+          <div>
+            <label htmlFor="filter-languages" className="block text-xs font-semibold text-[#0F172A]">
+              Languages
+            </label>
+            <LanguagePicker
+              id="filter-languages"
+              variant="panel"
+              showDefaultSuffix
+              value={filters.languages}
+              onChange={(languages) => applyFilterChange({ languages })}
+            />
           </div>
 
           {/* Bookmarks > Likes */}
@@ -1211,6 +1263,13 @@ export function SearchWorkspace() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <LanguagePicker
+            variant="toolbar"
+            align="right"
+            value={filters.languages}
+            onChange={(languages) => applyFilterChange({ languages })}
+          />
+
           <div className="flex items-center gap-1.5">
             <label htmlFor="sort-by" className="text-xs font-medium text-[#64748B]">
               Sort:
@@ -1411,6 +1470,7 @@ export function SearchWorkspace() {
                             minCreatorMultiple: null,
                             requireBookmarksGtLikes: false,
                             maxAgeDays: null,
+                            languages: [],
                           },
                     )
                   }

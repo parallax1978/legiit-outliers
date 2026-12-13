@@ -1,3 +1,5 @@
+import { formatLanguagesSummary, normalizeLanguages } from "./language";
+
 export type SortOption =
   | "ratio"
   | "multiple"
@@ -15,6 +17,7 @@ export interface SearchFilters {
   baselinePosts: number; // Creator baseline window: default 50 (last 50 posts)
   requireBookmarksGtLikes: boolean; // Topic default: true; Creator default: false
   maxAgeDays: number | null; // Default: 90 (last 90 days)
+  languages: string[]; // Topic default: ["en"] (English only); empty [] = Any language
   sortBy: SortOption;
 }
 
@@ -26,6 +29,7 @@ export const DEFAULT_FILTERS: SearchFilters = {
   baselinePosts: 50,
   requireBookmarksGtLikes: true,
   maxAgeDays: 90,
+  languages: ["en"],
   sortBy: "ratio",
 };
 
@@ -37,6 +41,7 @@ export const DEFAULT_CREATOR_FILTERS: SearchFilters = {
   baselinePosts: 50,
   requireBookmarksGtLikes: false,
   maxAgeDays: 90,
+  languages: [],
   sortBy: "multiple",
 };
 
@@ -53,6 +58,7 @@ export interface OutlierPost {
   author_avatar_url: string | null;
   author_followers: number | null;
   post_text: string;
+  post_language?: string | null;
   media_urls: string[];
   posted_at: string;
   views: number | null;
@@ -215,6 +221,11 @@ export function matchesFilters(post: OutlierPost, filters: SearchFilters, isCrea
     const ts = Date.parse(post.posted_at);
     if (!Number.isFinite(ts) || ts < cutoff) return false;
   }
+  const langs = normalizeLanguages(filters.languages);
+  if (langs.length > 0) {
+    const postLang = post.post_language?.toLowerCase() ?? "";
+    if (!postLang || !langs.includes(postLang)) return false;
+  }
   return true;
 }
 
@@ -255,5 +266,7 @@ export function describeFiltersSummary(filters: SearchFilters, isCreatorMode = f
   if (filters.minRatio !== null) chips.push(`> ${filters.minRatio}:1 ratio`);
   if (filters.requireBookmarksGtLikes) chips.push("Bookmarks > Likes");
   if (filters.maxAgeDays !== null) chips.push(`Last ${filters.maxAgeDays}d`);
+  const langs = normalizeLanguages(filters.languages);
+  if (langs.length > 0) chips.push(formatLanguagesSummary(langs));
   return chips;
 }

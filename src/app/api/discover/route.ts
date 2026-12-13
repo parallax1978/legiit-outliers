@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { discoverOutliersWithGrok } from "@/lib/grok";
+import { normalizeLanguages } from "@/lib/language";
 import {
   claimFirstDiscovery,
   recordDiscoveryRun,
@@ -21,6 +22,7 @@ const FiltersSchema = z
     baselinePosts: z.number().int().min(5).max(200).optional(),
     requireBookmarksGtLikes: z.boolean().optional(),
     maxAgeDays: z.number().int().min(1).max(3650).nullable().optional(),
+    languages: z.array(z.string().trim().min(2).max(12)).max(20).optional(),
     sortBy: z
       .enum(["multiple", "ratio", "best", "views", "bookmarks", "newest", "followers_asc"])
       .optional(),
@@ -80,6 +82,7 @@ export async function POST(request: Request) {
         ? base.requireBookmarksGtLikes
         : f.requireBookmarksGtLikes,
     maxAgeDays: f?.maxAgeDays === undefined ? base.maxAgeDays : f.maxAgeDays,
+    languages: f?.languages === undefined ? base.languages : normalizeLanguages(f.languages),
     sortBy: f?.sortBy ?? base.sortBy,
   };
 

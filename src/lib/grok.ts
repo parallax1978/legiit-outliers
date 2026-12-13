@@ -1,4 +1,5 @@
 import { embedTexts, toPgVector } from "./embeddings";
+import { detectPostLanguage, getLanguageLabel, normalizeLanguages } from "./language";
 import { createAdminClient } from "./supabase/server";
 import { expandTcoLinksInTexts } from "./tco";
 import { filterVerifiedCandidates, snowflakeTimestampMs } from "./verify-post";
@@ -22,6 +23,7 @@ interface RawDiscoveredPost {
   post_id: string;
   url: string;
   text: string;
+  lang: string | null;
   posted_at: string | null;
   author_handle: string;
   author_name: string | null;
@@ -147,6 +149,7 @@ const POSTS_JSON_SCHEMA = {
           "post_id",
           "url",
           "text",
+          "lang",
           "posted_at",
           "author_handle",
           "author_name",
@@ -162,6 +165,7 @@ const POSTS_JSON_SCHEMA = {
           post_id: { type: "string" },
           url: { type: "string" },
           text: { type: "string" },
+          lang: { anyOf: [{ type: "string" }, { type: "null" }] },
           posted_at: { anyOf: [{ type: "string" }, { type: "null" }] },
           author_handle: { type: "string" },
           author_name: { anyOf: [{ type: "string" }, { type: "null" }] },
@@ -384,6 +388,7 @@ function buildTopicDiscoveryPrompt(
   excludePostIds: string[],
   excludeHandles: string[],
   fromExclusionClause: string,
+  targetLanguage: string | null,
   roundIndex: number,
   workerSlot: number,
   windowLabel: string,
@@ -394,9 +399,10 @@ function buildTopicDiscoveryPrompt(
   const highBreakout = (filters.minRatio ?? 0) >= 15 || minViewsHint >= 10000;
   const cleanQ = query.trim().replace(/"/g, "");
   const qTerm = /\s/.test(cleanQ) ? `"${cleanQ}"` : cleanQ;
-  const exclSuffix = fromExclusionClause
-    ? `${fromExclusionClause} -is:retweet -is:reply`
-    : `-is:retweet -is:reply`;
+  const langClause = targetLanguage ? `lang:${targetLanguage}` : "";
+  const exclSuffix = [langClause, fromExclusionClause, "-is:retweet -is:reply"]
+    .filter(Boolean)
+    .join(" ");
 
   const favesHigh = highBreakout ? 500 : 180;
   const favesUpperMid = highBreakout ? 350 : 120;
@@ -412,24 +418,29 @@ function buildTopicDiscoveryPrompt(
       ? ` This is discovery pass #${roundIndex + 1}: choose DIFFERENT practitioner sub-topics, tools, and angles than generic head terms so we uncover brand-new posts.`
       : "";
 
+  const targetLangLabel = targetLanguage ? getLanguageLabel(targetLanguage) : null;
+  const languageRule = targetLangLabel
+    ? `LANGUAGE REQUIREMENT: ONLY include posts written in ${targetLangLabel} (keep \`lang:${targetLanguage}\` verbatim in EVERY x_keyword_search query, and discard posts in other languages). Set each post's \`lang\` field to its 2-letter ISO code (e.g. "${targetLanguage}").`
+    : `LANGUAGE: Any language is allowed. Set each post's \`lang\` field to its 2-letter ISO 639-1 code (e.g. "en", "es", "fr", "ja", "zh").`;
+
   // 3 complementary worker strategies run in parallel on every click:
   // - Slot 0: High-virality pure topic + core domain sub-topics (catches 100K-2M view viral breakouts)
   // - Slot 1: Breakout resources, free tools, hacks & practitioner sub-topics (catches 60K-500K breakouts)
-  // - Slot 2: Small-account sweet spot (100-250 likes / 300-1K bookmarks: guides, workflows, long-tail sub-niches)
+  // - Slot 2: Small-account sweet spot (guides, workflows, frameworks & long-tail sub-niches)
   const workerStrategies = [
-    `Worker Strategy 1 (HIGH-VIRALITY PURE TOPIC + CORE SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Include the EXACT exclusion suffix verbatim in every query:
+    `Worker Strategy 1 (HIGH-VIRALITY PURE TOPIC + CORE SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Include the EXACT suffix verbatim in every query:
   1. \`${qTerm} min_faves:${favesHigh} ${exclSuffix}\`
   2. Pick the #1 highest-volume specific sub-topic / technique in "${cleanQ}" (e.g. for SEO: \`backlinks\`) with \`min_faves:${favesUpperMid} ${exclSuffix}\`
   3. Pick the #2 most important specific tool / platform / concept in "${cleanQ}" (e.g. for SEO: \`"Google Search Console"\`) with \`min_faves:${favesMid} ${exclSuffix}\`
   4. Pick the #3 high-intent practitioner sub-topic in "${cleanQ}" (e.g. for SEO: \`"organic traffic"\`) with \`min_faves:${favesUpperMid} ${exclSuffix}\`
   5. \`${qTerm} bookmark min_faves:${favesMid} ${exclSuffix}\``,
-    `Worker Strategy 2 (BREAKOUT RESOURCES, HACKS & SECONDARY SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Include the EXACT exclusion suffix verbatim in every query:
+    `Worker Strategy 2 (BREAKOUT RESOURCES, HACKS & SECONDARY SUB-TOPICS): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Include the EXACT suffix verbatim in every query:
   1. \`${qTerm} min_faves:${favesUpperMid} ${exclSuffix}\`
   2. \`${qTerm} free min_faves:${favesMid} ${exclSuffix}\`
   3. \`${qTerm} (hack OR trick OR secret) min_faves:${favesMid} ${exclSuffix}\`
   4. Pick a distinct practitioner sub-niche in "${cleanQ}" (e.g. for SEO: \`"local SEO"\` or \`"programmatic SEO"\`) with \`min_faves:${favesMid} ${exclSuffix}\`
   5. Pick a second distinct practitioner sub-topic in "${cleanQ}" (e.g. for SEO: \`"keyword research"\` or \`"technical SEO"\`) with \`min_faves:${favesMid} ${exclSuffix}\``,
-    `Worker Strategy 3 (SMALL-CREATOR SWEET SPOT: GUIDES, FRAMEWORKS & LONG-TAIL SUB-NICHES): Small <5K accounts with >20:1 ratios often have 100-350 likes and 300-1,200 bookmarks! Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Include the EXACT exclusion suffix verbatim in every query:
+    `Worker Strategy 3 (GUIDES, FRAMEWORKS & LONG-TAIL SUB-NICHES): Call ALL 5 SHORT x_keyword_search queries TOGETHER in your FIRST turn (mode Top, count=10 each). Include the EXACT suffix verbatim in every query:
   1. \`${qTerm} (guide OR checklist OR workflow) min_faves:${favesSweet} ${exclSuffix}\`
   2. \`${qTerm} (playbook OR framework OR template) min_faves:${favesSweet} ${exclSuffix}\`
   3. \`${qTerm} "step by step" min_faves:${favesSweet} ${exclSuffix}\`
@@ -452,20 +463,21 @@ function buildTopicDiscoveryPrompt(
     "STRICT RULES:",
     "1. Return ONLY real posts returned by your x_keyword_search tool calls in this request. NEVER invent, guess, or recall any post, URL, text, timestamp, media URL, or metric.",
     "2. SPEED RULE: Issue ALL 5 x_keyword_search calls in parallel in your FIRST turn, then IMMEDIATELY output the final JSON. Do NOT make follow-up searches, and do NOT call x_user_search or x_thread_fetch.",
-    "3. X SEARCH SYNTAX RULE: Keep every x_keyword_search query SHORT. Quote multi-word phrases. Wrap OR groups in parentheses. Match the language of the user's query (for English queries, include `lang:en` in each x_keyword_search query). Preserve the provided `-from:... -is:retweet -is:reply` suffix verbatim.",
-    `4. STAY STRICTLY ON-TOPIC for "${cleanQ}": ONLY include posts whose main subject is genuinely "${cleanQ}" (or its direct sub-topics). Discard off-topic viral posts (gaming, politics, sports, prayers, unrelated crypto/news, generic unrelated AI demos).`,
-    `5. Aim for high-reach breakout posts (>${minViewsHint.toLocaleString()} views) from independent creators (preferring <${maxFollowersHint.toLocaleString()} followers over giant media outlets/brands). ${bookmarkHint}`,
-    "6. Return up to 25 distinct genuine ON-TOPIC posts returned by your searches, ordering high-view posts with bookmarks > likes FIRST. Do NOT drop genuine on-topic posts because of unknown follower counts — our server verifies exact follower counts in the next step and saves every discovered post.",
-    "7. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown. NEVER estimate or round.",
-    "8. Copy each post's EXACT post_id and url verbatim from the SAME tool result item as its author_handle and text (never swap IDs across rows), skip replies to other accounts, copy text word-for-word (up to 1,000 chars; if a post is an X Article link like https://x.com/i/article/..., include the article's title/headline and snippet alongside the link if shown), exact https://pbs.twimg.com/... media_urls if shown (otherwise []), and exact https://pbs.twimg.com/profile_images/... author_avatar_url if shown (otherwise null).",
+    "3. X SEARCH SYNTAX RULE: Keep every x_keyword_search query SHORT. Quote multi-word phrases. Wrap OR groups in parentheses. Preserve the provided `lang:... -from:... -is:retweet -is:reply` suffix verbatim.",
+    `4. ${languageRule}`,
+    `5. STAY STRICTLY ON-TOPIC for "${cleanQ}": ONLY include posts whose main subject is genuinely "${cleanQ}" (or its direct sub-topics). Discard off-topic viral posts (gaming, politics, sports, prayers, unrelated crypto/news, generic unrelated AI demos).`,
+    `6. Aim for high-reach breakout posts (>${minViewsHint.toLocaleString()} views) from independent creators (preferring <${maxFollowersHint.toLocaleString()} followers over giant media outlets/brands). ${bookmarkHint}`,
+    "7. Return up to 25 distinct genuine ON-TOPIC posts returned by your searches, ordering high-view posts with bookmarks > likes FIRST. Do NOT drop genuine on-topic posts because of unknown follower counts — our server verifies exact follower counts in the next step and saves every discovered post.",
+    "8. Copy every number (views, likes, bookmarks, replies, reposts) as an exact plain integer exactly as returned by the tool, or null if not shown. NEVER estimate or round.",
+    "9. Copy each post's EXACT post_id and url verbatim from the SAME tool result item as its author_handle and text (never swap IDs across rows), skip replies to other accounts, copy text word-for-word (up to 1,000 chars; if a post is an X Article link like https://x.com/i/article/..., include the article's title/headline and snippet alongside the link if shown), exact https://pbs.twimg.com/... media_urls if shown (otherwise []), and exact https://pbs.twimg.com/profile_images/... author_avatar_url if shown (otherwise null).",
   ].join("\n");
 
   const user = [
-    `Today is ${today} (UTC). Search X for fresh, genuinely on-topic, high-performing breakout posts about "${cleanQ}" published ${windowLabel}.${deeperRoundNote}`,
+    `Today is ${today} (UTC). Search X for fresh, genuinely on-topic${targetLangLabel ? ` ${targetLangLabel}` : ""}, high-performing breakout posts about "${cleanQ}" published ${windowLabel}.${deeperRoundNote}`,
     strategy,
     excludedIdsNote,
     excludedHandlesNote,
-    `Return up to 25 distinct genuine ON-TOPIC posts with exact transcribed metrics (putting high-view posts with bookmarks > likes first) so all discovered posts are saved to the shared database.`,
+    `Return up to 25 distinct genuine ON-TOPIC posts with exact transcribed metrics and 2-letter ISO lang code (putting high-view posts with bookmarks > likes first) so all discovered posts are saved to the shared database.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -721,6 +733,7 @@ export async function discoverOutliersWithGrok(params: {
     rawPosts = stepA.posts ?? [];
   } else {
     const workerWindows = pickDiscoveryDateWindows(maxAgeDays, roundIndex, hasRecentPosts, 3);
+    const selectedLanguages = normalizeLanguages(filters.languages);
     const settled = await Promise.allSettled(
       workerWindows.map((win, slot) => {
         const fromExcl = buildFromExclusionClause(
@@ -730,12 +743,17 @@ export async function discoverOutliersWithGrok(params: {
           roundIndex,
           slot,
         );
+        const targetLang =
+          selectedLanguages.length === 0
+            ? null
+            : selectedLanguages[(roundIndex * workerWindows.length + slot) % selectedLanguages.length];
         const prompt = buildTopicDiscoveryPrompt(
           query,
           filters,
           excludePostIds,
           excludeHandles,
           fromExcl,
+          targetLang,
           roundIndex,
           slot,
           win.windowLabel,
@@ -799,6 +817,7 @@ export async function discoverOutliersWithGrok(params: {
     author_name: string | null;
     author_avatar_url: string | null;
     post_text: string;
+    lang_hint: string | null;
     media_urls: string[];
     posted_at: string;
     views: number | null;
@@ -843,6 +862,7 @@ export async function discoverOutliersWithGrok(params: {
       author_name: raw.author_name ? cleanText(raw.author_name).slice(0, 120) : null,
       author_avatar_url: sanitizeAvatarUrl(raw.author_avatar_url),
       post_text: text.slice(0, 4000),
+      lang_hint: typeof raw.lang === "string" ? raw.lang : null,
       media_urls: mediaUrls,
       posted_at: postedIso,
       views: safeInt(raw.views),
@@ -881,9 +901,11 @@ export async function discoverOutliersWithGrok(params: {
 
   const verifiedCandidates = verifiedRaw.map((c) => {
     const sfMs = snowflakeTimestampMs(c.x_post_id);
+    const finalText = expandedByPostId.get(c.x_post_id) ?? c.post_text;
     return {
       ...c,
-      post_text: expandedByPostId.get(c.x_post_id) ?? c.post_text,
+      post_text: finalText,
+      post_language: detectPostLanguage(finalText, c.lang_hint),
       posted_at: sfMs !== null ? new Date(sfMs).toISOString() : c.posted_at,
     };
   });
@@ -935,6 +957,7 @@ export async function discoverOutliersWithGrok(params: {
       author_avatar_url: prof?.avatar_url ?? c.author_avatar_url,
       author_followers: prof?.followers ?? null,
       post_text: c.post_text,
+      post_language: c.post_language,
       media_urls: c.media_urls,
       posted_at: c.posted_at,
       views: c.views,
@@ -954,7 +977,7 @@ export async function discoverOutliersWithGrok(params: {
       .from("outliers_posts")
       .upsert(rowsToInsert, { onConflict: "x_post_id", ignoreDuplicates: false })
       .select(
-        "id, x_post_id, x_url, author_handle, author_name, author_avatar_url, author_followers, post_text, media_urls, posted_at, views, likes, bookmarks, replies, reposts, views_to_followers_ratio, discovered_at",
+        "id, x_post_id, x_url, author_handle, author_name, author_avatar_url, author_followers, post_text, post_language, media_urls, posted_at, views, likes, bookmarks, replies, reposts, views_to_followers_ratio, discovered_at",
       );
 
     if (insertError) {
@@ -981,6 +1004,7 @@ export async function discoverOutliersWithGrok(params: {
             bookmarks: c.bookmarks,
             replies: c.replies,
             reposts: c.reposts,
+            post_language: c.post_language ?? undefined,
             author_followers: prof?.followers ?? undefined,
             author_avatar_url: prof?.avatar_url ?? c.author_avatar_url ?? undefined,
             metrics_updated_at: nowIso,
