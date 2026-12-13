@@ -243,8 +243,8 @@ export function SearchWorkspace() {
             forceCreator: opts.creatorFlag,
             autoTriggered: opts.autoTriggered,
             filters: opts.filtersToUse,
-            excludePostIds: opts.excludeIds,
-            excludeHandles: opts.excludeHandles,
+            excludePostIds: opts.excludeIds.slice(0, 200),
+            excludeHandles: opts.excludeHandles.slice(0, 40),
             roundIndex: currentRound,
           }),
         });
@@ -507,8 +507,8 @@ export function SearchWorkspace() {
       query: activeQuery.trim(),
       creatorFlag: forceCreator,
       filtersToUse: filters,
-      excludeIds: existingIds,
-      excludeHandles: Array.from(new Set(posts.map((p) => p.author_handle))),
+      excludeIds: existingIds.slice(0, 200),
+      excludeHandles: Array.from(new Set(posts.map((p) => p.author_handle))).slice(0, 40),
       autoTriggered: false,
     });
   }

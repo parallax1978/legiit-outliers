@@ -32,9 +32,9 @@ const DiscoverBodySchema = z.object({
   forceCreator: z.boolean().optional(),
   autoTriggered: z.boolean().optional(),
   filters: FiltersSchema,
-  excludePostIds: z.array(z.string().max(30)).max(120).optional(),
-  excludeHandles: z.array(z.string().max(40)).max(40).optional(),
-  roundIndex: z.number().int().min(0).max(10).optional(),
+  excludePostIds: z.array(z.string().max(40)).max(2000).optional(),
+  excludeHandles: z.array(z.string().max(60)).max(500).optional(),
+  roundIndex: z.number().int().min(0).max(1000).optional(),
 });
 
 export async function POST(request: Request) {
@@ -56,6 +56,7 @@ export async function POST(request: Request) {
 
   const parsed = DiscoverBodySchema.safeParse(body);
   if (!parsed.success) {
+    console.warn("Invalid /api/discover request:", parsed.error.flatten());
     return NextResponse.json({ error: "Invalid discovery request" }, { status: 400 });
   }
 
