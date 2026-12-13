@@ -1483,22 +1483,55 @@ export function SearchWorkspace() {
           )}
         </div>
       ) : (
-        /* Visual Post Cards Grid */
-        <div className="mt-6 grid gap-5 md:grid-cols-2">
-          {posts.map((post) => (
-            <PostCard
-              key={post.id}
-              post={post}
-              isSaved={savedPostIds.has(post.id)}
-              savedCollectionIds={postCollections[post.id] ?? []}
-              collections={collections}
-              onToggleSave={handleToggleSave}
-              onToggleCollection={handleToggleCollection}
-              onCreateCollectionAndAdd={handleCreateCollectionAndAdd}
-              onSearchCreator={handleSearchCreator}
-            />
-          ))}
-        </div>
+        /* Visual Post Cards Grid + Bottom Find More CTA */
+        <>
+          <div className="mt-6 grid gap-5 md:grid-cols-2">
+            {posts.map((post) => (
+              <PostCard
+                key={post.id}
+                post={post}
+                isSaved={savedPostIds.has(post.id)}
+                savedCollectionIds={postCollections[post.id] ?? []}
+                collections={collections}
+                onToggleSave={handleToggleSave}
+                onToggleCollection={handleToggleCollection}
+                onCreateCollectionAndAdd={handleCreateCollectionAndAdd}
+                onSearchCreator={handleSearchCreator}
+              />
+            ))}
+          </div>
+
+          <div className="mt-8 flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#E5E7EB] bg-white px-6 py-6 text-center shadow-card sm:flex-row sm:justify-between sm:text-left">
+            <div>
+              <p className="text-sm font-semibold text-[#0F172A]">
+                Want more outliers for{" "}
+                {activeMode === "creator" && activeHandle ? `@${activeHandle}` : `"${activeQuery}"`}?
+              </p>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Showing {posts.length} matching {posts.length === 1 ? "post" : "posts"}. Search X
+                live to discover additional posts not already shown.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleFindMoreOutliers}
+              disabled={discovering || searchingDb}
+              className="shadow-glow inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-[#8A12DC] px-6 text-xs font-semibold text-white transition hover:bg-[#6E0DB1] disabled:opacity-60 cursor-pointer"
+            >
+              {discovering ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Searching X live...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-4 w-4" />
+                  Find More Outliers
+                </>
+              )}
+            </button>
+          </div>
+        </>
       )}
     </div>
   );
