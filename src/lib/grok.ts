@@ -270,7 +270,7 @@ export async function hydrateXArticleStubs(
         const cleaned = cleanText(rawText);
         if (
           !cleaned ||
-          /^UNAVAILABLE\b/i.test(cleaned) ||
+          /^[*_`#\s]*UNAVAILABLE\b/i.test(cleaned) ||
           cleaned.length < 40 ||
           isXArticleStubText(cleaned)
         ) {
